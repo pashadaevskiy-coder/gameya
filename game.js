@@ -5,15 +5,40 @@
     const ctx = canvas.getContext('2d');
     
     let W, H;
+    let dpr = 1;
+    let isMobile = false;
+    let autoJumpEnabled = false;
+    
+    function detectMobile() {
+        isMobile = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+    }
     
     function resize() {
-        W = canvas.width = window.innerWidth;
-        H = canvas.height = window.innerHeight;
+        detectMobile();
+        const logicalWidth = window.innerWidth;
+        const logicalHeight = window.innerHeight;
+        canvas.width = logicalWidth * dpr;
+        canvas.height = logicalHeight * dpr;
+        canvas.style.width = logicalWidth + 'px';
+        canvas.style.height = logicalHeight + 'px';
+        ctx.scale(dpr, dpr);
+        W = logicalWidth;
+        H = logicalHeight;
     }
     resize();
     window.addEventListener('resize', resize);
     
-    const isMobile = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+    // Touch control variables
+    let touchStartX = 0;
+    let touchCurrentX = 0;
+    let touchActive = false;
+    let targetMoveX = 0;
+    
+    // Mobile optimization: reduce particles/effects on mobile
+    const MAX_PARTICLES = isMobile ? 30 : 100;
+    const BG_PARTICLE_COUNT = isMobile ? 15 : 25;
+    const AMBIENT_DETAIL_COUNT = isMobile ? 0.5 : 1;
     
     // Audio System
     const AudioSystem = {
@@ -641,6 +666,8 @@
     
     // Ambient details - floating particles, birds, effects
     function renderAmbientDetails(camY, biome) {
+        if (isMobile) return;
+        
         const time = Date.now() / 1000;
         
         if (biome.name === 'desert') {
@@ -896,15 +923,13 @@
         right: false,
         jump: false,
         jumpPressed: false,
-        joystickX: 0
+        touchX: 0,
+        touchActive: false
     };
     
     let inputCooldown = { left: 0, right: 0, jump: 0 };
-    
-    // Mobile Controls
-    let joystickActive = false;
-    let joystickStartX = 0, joystickStartY = 0;
     let jumpButtonPressed = false;
+    let autoJumpButtonPressed = false;
     
     // Platform Generation
     let lastPlatformY = 0;
@@ -1115,11 +1140,14 @@
     
     // Particles
     function spawnParticle(x, y, vx, vy, color, life, size) {
-        particles.push({ x, y, vx, vy, color, life, maxLife: life, size });
+        if (particles.length < MAX_PARTICLES) {
+            particles.push({ x, y, vx, vy, color, life, maxLife: life, size });
+        }
     }
     
     function spawnLandingDust(x, y) {
-        for (let i = 0; i < 8; i++) {
+        const count = isMobile ? 4 : 8;
+        for (let i = 0; i < count; i++) {
             const angle = Math.PI + (Math.random() - 0.5) * Math.PI;
             const speed = 2 + Math.random() * 3;
             spawnParticle(
@@ -1134,7 +1162,8 @@
     }
     
     function spawnJumpEffect(x, y) {
-        for (let i = 0; i < 5; i++) {
+        const count = isMobile ? 3 : 5;
+        for (let i = 0; i < count; i++) {
             spawnParticle(
                 x + (Math.random() - 0.5) * 20,
                 y,
@@ -1222,10 +1251,22 @@
         if (input.left && inputCooldown.left === 0) moveX -= 1;
         if (input.right && inputCooldown.right === 0) moveX += 1;
         
-        // Touch input (lower sensitivity)
-        const touchInput = input.joystickX * 0.5;
-        if (touchInput < -0.5) moveX -= 1;
-        if (touchInput > 0.5) moveX += 1;
+        // Touch movement - player follows finger position smoothly
+        if (isMobile && input.touchActive && state === GameState.PLAYING) {
+            const playerCenterX = player.x + player.width / 2;
+            const diff = input.touchX - playerCenterX;
+            const moveStrength = 0.15;
+            player.vx += diff * moveStrength;
+            player.vx = Math.max(-MOVE_SPEED, Math.min(MOVE_SPEED, player.vx));
+            if (Math.abs(diff) > 10) {
+                player.facingRight = diff > 0;
+            }
+        }
+        
+        // Auto jump
+        if (autoJumpEnabled && player.grounded && autoJumpCooldown === 0) {
+            input.jumpPressed = true;
+        }
         
         if (moveX !== 0) {
             player.vx += moveX * MOVE_SPEED * 0.3;
@@ -1644,7 +1685,8 @@
         screenShake.intensity = 15;
         
         // Death particles
-        for (let i = 0; i < 20; i++) {
+        const deathCount = isMobile ? 10 : 20;
+        for (let i = 0; i < deathCount; i++) {
             spawnParticle(
                 player.x + player.width / 2,
                 player.y + player.height / 2,
@@ -2659,38 +2701,40 @@
         }
     });
     
-    // Mobile controls
-    const joystickBase = document.getElementById('joystick-base');
-    const joystickStick = document.getElementById('joystick-stick');
+    // Mobile controls - new touch system
+    const touchZone = document.getElementById('touch-zone');
     const jumpButton = document.getElementById('jump-button');
+    const autoJumpButton = document.getElementById('auto-jump-button');
     
-    joystickBase.addEventListener('touchstart', (e) => {
+    touchZone.addEventListener('touchstart', (e) => {
         e.preventDefault();
         const touch = e.touches[0];
-        const rect = joystickBase.getBoundingClientRect();
-        joystickStartX = rect.left + rect.width / 2;
-        joystickStartY = rect.top + rect.height / 2;
-        joystickActive = true;
+        touchStartX = touch.clientX;
+        touchCurrentX = touch.clientX;
+        touchActive = true;
+        input.touchActive = true;
+        input.touchX = touch.clientX;
     });
     
-    joystickBase.addEventListener('touchmove', (e) => {
+    touchZone.addEventListener('touchmove', (e) => {
         e.preventDefault();
-        if (!joystickActive) return;
+        if (!touchActive) return;
         const touch = e.touches[0];
-        const dx = touch.clientX - joystickStartX;
-        const dy = touch.clientY - joystickStartY;
-        const dist = Math.min(Math.hypot(dx, dy), 40);
-        const angle = Math.atan2(dy, dx);
-        const stickX = Math.cos(angle) * dist;
-        const stickY = Math.sin(angle) * dist;
-        joystickStick.style.transform = `translate(calc(-50% + ${stickX}px), calc(-50% + ${stickY}px))`;
-        input.joystickX = dx / 40;
+        touchCurrentX = touch.clientX;
+        input.touchX = touch.clientX;
     });
     
-    joystickBase.addEventListener('touchend', () => {
-        joystickActive = false;
-        joystickStick.style.transform = 'translate(-50%, -50%)';
-        input.joystickX = 0;
+    touchZone.addEventListener('touchend', (e) => {
+        e.preventDefault();
+        touchActive = false;
+        input.touchActive = false;
+        input.touchX = 0;
+    });
+    
+    touchZone.addEventListener('touchcancel', (e) => {
+        touchActive = false;
+        input.touchActive = false;
+        input.touchX = 0;
     });
     
     jumpButton.addEventListener('touchstart', (e) => {
@@ -2699,12 +2743,29 @@
             input.jumpPressed = true;
         }
         input.jumpHeld = true;
-        jumpButton.style.transform = 'scale(0.9)';
     });
     
-    jumpButton.addEventListener('touchend', () => {
+    jumpButton.addEventListener('touchend', (e) => {
+        e.preventDefault();
         input.jumpHeld = false;
-        jumpButton.style.transform = 'scale(1)';
+    });
+    
+    autoJumpButton.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        if (!autoJumpButtonPressed) {
+            autoJumpEnabled = !autoJumpEnabled;
+            autoJumpButtonPressed = true;
+            if (autoJumpEnabled) {
+                autoJumpButton.classList.add('active');
+            } else {
+                autoJumpButton.classList.remove('active');
+            }
+        }
+    });
+    
+    autoJumpButton.addEventListener('touchend', (e) => {
+        e.preventDefault();
+        autoJumpButtonPressed = false;
     });
     
     // UI Buttons
