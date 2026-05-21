@@ -1,120 +1,175 @@
 (function() {
     'use strict';
     
+    // Safe localStorage wrapper
+    const Storage = {
+        get(key, fallback) {
+            try {
+                const val = localStorage.getItem(key);
+                return val !== null ? val : fallback;
+            } catch(e) { return fallback; }
+        },
+        set(key, val) {
+            try { localStorage.setItem(key, val); } catch(e) {}
+        }
+    };
+    
     const canvas = document.getElementById('gameCanvas');
     const ctx = canvas.getContext('2d');
     
     let W, H;
-    let dpr = 1;
-    let isMobile = false;
-    let autoJumpEnabled = false;
-    
-    function detectMobile() {
-        isMobile = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
-        dpr = Math.min(window.devicePixelRatio || 1, 2);
-    }
     
     function resize() {
-        detectMobile();
-        const logicalWidth = window.innerWidth;
-        const logicalHeight = window.innerHeight;
-        canvas.width = logicalWidth * dpr;
-        canvas.height = logicalHeight * dpr;
-        canvas.style.width = logicalWidth + 'px';
-        canvas.style.height = logicalHeight + 'px';
-        ctx.scale(dpr, dpr);
-        W = logicalWidth;
-        H = logicalHeight;
+        W = canvas.width = window.innerWidth;
+        H = canvas.height = window.innerHeight;
     }
     resize();
     window.addEventListener('resize', resize);
     
-    // Touch control variables
-    let touchStartX = 0;
-    let touchCurrentX = 0;
-    let touchActive = false;
-    let targetMoveX = 0;
+    const isMobile = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
     
-    // Mobile optimization: reduce particles/effects on mobile
-    const MAX_PARTICLES = isMobile ? 30 : 100;
-    const BG_PARTICLE_COUNT = isMobile ? 15 : 25;
-    const AMBIENT_DETAIL_COUNT = isMobile ? 0.5 : 1;
-    
-    // Audio System
+    // Audio System — calm, atmospheric
     const AudioSystem = {
         ctx: null,
+        ambientGain: null,
+        ambientOscs: [],
         init() {
             try {
                 this.ctx = new (window.AudioContext || window.webkitAudioContext)();
             } catch(e) {}
         },
-        play(type) {
-            if (!this.ctx) return;
+        startAmbient() {
+            if (!this.ctx || this.ambientOscs.length) return;
             try {
-                const osc = this.ctx.createOscillator();
-                const gain = this.ctx.createGain();
-                osc.connect(gain);
-                gain.connect(this.ctx.destination);
-                
-                const now = this.ctx.currentTime;
-                
-                switch(type) {
-                    case 'jump':
-                        osc.frequency.setValueAtTime(300, now);
-                        osc.frequency.exponentialRampToValueAtTime(600, now + 0.1);
-                        gain.gain.setValueAtTime(0.2, now);
-                        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
-                        osc.start(now);
-                        osc.stop(now + 0.1);
-                        break;
-                    case 'land':
-                        osc.frequency.setValueAtTime(150, now);
-                        osc.frequency.exponentialRampToValueAtTime(80, now + 0.05);
-                        gain.gain.setValueAtTime(0.15, now);
-                        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.05);
-                        osc.start(now);
-                        osc.stop(now + 0.05);
-                        break;
-                    case 'coin':
-                        osc.frequency.setValueAtTime(800, now);
-                        osc.frequency.setValueAtTime(1000, now + 0.05);
-                        gain.gain.setValueAtTime(0.15, now);
-                        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
-                        osc.start(now);
-                        osc.stop(now + 0.1);
-                        break;
-                    case 'death':
-                        osc.type = 'sawtooth';
-                        osc.frequency.setValueAtTime(400, now);
-                        osc.frequency.exponentialRampToValueAtTime(50, now + 0.5);
-                        gain.gain.setValueAtTime(0.2, now);
-                        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.5);
-                        osc.start(now);
-                        osc.stop(now + 0.5);
-                        break;
-                    case 'checkpoint':
-                        osc.frequency.setValueAtTime(400, now);
-                        osc.frequency.setValueAtTime(500, now + 0.1);
-                        osc.frequency.setValueAtTime(600, now + 0.2);
-                        osc.frequency.setValueAtTime(800, now + 0.3);
-                        gain.gain.setValueAtTime(0.2, now);
-                        gain.gain.setValueAtTime(0.2, now + 0.35);
-                        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.4);
-                        osc.start(now);
-                        osc.stop(now + 0.4);
-                        break;
-                    case 'gameover':
-                        osc.type = 'triangle';
-                        osc.frequency.setValueAtTime(300, now);
-                        osc.frequency.exponentialRampToValueAtTime(100, now + 0.3);
-                        gain.gain.setValueAtTime(0.2, now);
-                        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
-                        osc.start(now);
-                        osc.stop(now + 0.3);
-                        break;
-                }
+                this.ambientGain = this.ctx.createGain();
+                this.ambientGain.gain.value = 0.04;
+                this.ambientGain.connect(this.ctx.destination);
+                const freqs = [110, 165, 220];
+                freqs.forEach((f, i) => {
+                    const osc = this.ctx.createOscillator();
+                    const g = this.ctx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.value = f;
+                    g.gain.value = 0.15 / (i + 1);
+                    osc.connect(g);
+                    g.connect(this.ambientGain);
+                    osc.start();
+                    this.ambientOscs.push(osc);
+                });
             } catch(e) {}
+        },
+        stopAmbient() {
+            this.ambientOscs.forEach(o => { try { o.stop(); } catch(e) {} });
+            this.ambientOscs = [];
+            this.ambientGain = null;
+        },
+play(type) {
+        if (!this.ctx) return;
+        try {
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            
+            const now = this.ctx.currentTime;
+            
+            switch(type) {
+                case 'bounce':
+                case 'land': // Changed from 'jump' to 'land' for bounce
+                    osc.frequency.setValueAtTime(200, now);
+                    osc.frequency.exponentialRampToValueAtTime(300, now + 0.2);
+                    gain.gain.setValueAtTime(0.1, now);
+                    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.2);
+                    osc.start(now);
+                    osc.stop(now + 0.2);
+                    break;
+                case 'coin':
+                    osc.frequency.setValueAtTime(600, now);
+                    osc.frequency.setValueAtTime(800, now + 0.1);
+                    gain.gain.setValueAtTime(0.1, now);
+                    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.2);
+                    osc.start(now);
+                    osc.stop(now + 0.2);
+                    break;
+                case 'death':
+                    osc.type = 'sawtooth';
+                    osc.frequency.setValueAtTime(200, now);
+                    osc.frequency.exponentialRampToValueAtTime(50, now + 0.5);
+                    gain.gain.setValueAtTime(0.1, now);
+                    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.5);
+                    osc.start(now);
+                    osc.stop(now + 0.5);
+                    break;
+                case 'checkpoint':
+                    osc.frequency.setValueAtTime(300, now);
+                    osc.frequency.setValueAtTime(400, now + 0.1);
+                    osc.frequency.setValueAtTime(500, now + 0.2);
+                    osc.frequency.setValueAtTime(600, now + 0.3);
+                    gain.gain.setValueAtTime(0.1, now);
+                    gain.gain.setValueAtTime(0.1, now + 0.35);
+                    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.4);
+                    osc.start(now);
+                    osc.stop(now + 0.4);
+                    break;
+                case 'gameover':
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(200, now);
+                    osc.frequency.exponentialRampToValueAtTime(80, now + 0.3);
+                    gain.gain.setValueAtTime(0.1, now);
+                    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
+                    osc.start(now);
+                    osc.stop(now + 0.3);
+                    break;
+                case 'ui':
+                    // Soft UI click sound
+                    osc.frequency.setValueAtTime(400, now);
+                    osc.frequency.exponentialRampToValueAtTime(600, now + 0.1);
+                    gain.gain.setValueAtTime(0.05, now);
+                    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+                    osc.start(now);
+                    osc.stop(now + 0.1);
+                    break;
+            }
+        } catch(e) {}
+    }
+};
+    
+    // Mute System
+    let audioMuted = Storage.get('towerchaos_muted', 'false') === 'true';
+    
+    function toggleMute() {
+        audioMuted = !audioMuted;
+        Storage.set('towerchaos_muted', audioMuted ? 'true' : 'false');
+        updateMuteIcon();
+        if (audioMuted && AudioSystem.ambientGain) {
+            AudioSystem.ambientGain.gain.value = 0;
+        } else if (!audioMuted && AudioSystem.ambientGain) {
+            AudioSystem.ambientGain.gain.value = 0.04;
         }
+    }
+    
+    function updateMuteIcon() {
+        const icon = document.getElementById('mute-icon');
+        if (icon) {
+            icon.textContent = audioMuted ? '🔇' : '🔊';
+        }
+    }
+    
+    const origAudioPlay = AudioSystem.play.bind(AudioSystem);
+    AudioSystem.play = function(type) {
+        if (audioMuted) return;
+        origAudioPlay(type);
+    };
+    
+    const origStartAmbient = AudioSystem.startAmbient.bind(AudioSystem);
+    AudioSystem.startAmbient = function() {
+        if (audioMuted) {
+            // Still init but keep gain at 0
+            origStartAmbient();
+            if (this.ambientGain) this.ambientGain.gain.value = 0;
+            return;
+        }
+        origStartAmbient();
     };
     
     // Game State
@@ -129,13 +184,14 @@
     let state = GameState.MENU;
     let height = 0;
     let maxHeight = 0;
-    let bestHeight = parseInt(localStorage.getItem('towerchaos_best') || '0');
-    let coins = parseInt(localStorage.getItem('towerchaos_coins') || '0');
+    let bestHeight = parseInt(Storage.get('towerchaos_best', '0'));
+    let coins = parseInt(Storage.get('towerchaos_coins', '0'));
     let coinsThisRun = 0;
     let checkpointHeight = 0;
     let currentCheckpoint = 0;
     let screenShake = { x: 0, y: 0, intensity: 0 };
     let timeScale = 1;
+    let runCounter = 0;
     
     // Skins - Neon Sci-Fi Characters
     const SKINS = [
@@ -156,19 +212,25 @@
         { id: 'frost', name: 'Frost Knight', color: '#88ccff', accent: '#ffffff', price: 225, unlocked: false, trail: 'snow' }
     ];
     
-    let selectedSkin = localStorage.getItem('towerchaos_skin') || 'neon';
-    let unlockedSkins = JSON.parse(localStorage.getItem('towerchaos_unlocked') || '["neon"]');
+    let selectedSkin = Storage.get('towerchaos_skin', 'neon');
+    let unlockedSkins = JSON.parse(Storage.get('towerchaos_unlocked', '["neon"]'));
     let selectedSkinInShop = null;
     
-    // Player
+    // Input
+    const input = {
+        left: false,
+        right: false,
+        jump: false,
+        jumpPressed: false,
+        joystickX: 0
+    };
+
+    let inputCooldown = { left: 0, right: 0, jump: 0 };
     const player = {
         x: 0, y: 0,
         vx: 0, vy: 0,
         width: 30, height: 40,
         grounded: false,
-        coyoteTime: 0,
-        jumpBuffer: 0,
-        jumpHeld: false,
         squash: 1,
         stretch: 1,
         facingRight: true,
@@ -176,14 +238,19 @@
         maxTrail: 8
     };
     
-    // Physics Constants
-    const GRAVITY = 0.6;
-    const JUMP_FORCE = -14;
-    const MOVE_SPEED = 6;
-    const FRICTION = 0.85;
-    const AIR_FRICTION = 0.92;
-    const COYOTE_TIME = 8;
-    const JUMP_BUFFER_TIME = 8;
+    // Physics — relaxing bounce flow
+    const GRAVITY = 0.42;
+    const BOUNCE_FORCE = -11.5;
+    const MOVE_SPEED = 4.2;
+    const FRICTION = 0.88;
+    const AIR_FRICTION = 0.94;
+    const TOUCH_FOLLOW_SMOOTH = 0.14;
+    const CAMERA_SMOOTH = 0.07;
+    let cameraY = 0;
+    
+    // Touch follow (mobile)
+    let touchActive = false;
+    let touchTargetX = 0;
     
     // World
     let platforms = [];
@@ -262,9 +329,9 @@
     }
 
     function renderBackground() {
-        bgTime += 0.016;
+        bgTime += 0.012;
         
-        const camY = state === GameState.PLAYING ? player.y - H / 2 : 0;
+        const camY = state === GameState.PLAYING ? cameraY : 0;
         const biome = state === GameState.PLAYING ? getCurrentBiome() : null;
         
         // Get biome colors based on height
@@ -362,21 +429,13 @@
         
         ctx.globalAlpha = 1;
         
-        ctx.strokeStyle = 'rgba(0, 255, 255, 0.03)';
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.015)';
         ctx.lineWidth = 1;
-        const gridOffset = (camY * 0.02) % 60;
-        for (let y = -gridOffset; y < H; y += 60) {
+        const gridOffset = (camY * 0.012) % 80;
+        for (let y = -gridOffset; y < H; y += 80) {
             ctx.beginPath();
             ctx.moveTo(0, y);
             ctx.lineTo(W, y);
-            ctx.stroke();
-        }
-        
-        ctx.strokeStyle = 'rgba(139, 92, 246, 0.02)';
-        for (let x = 0; x < W; x += 80) {
-            ctx.beginPath();
-            ctx.moveTo(x, 0);
-            ctx.lineTo(x, H);
             ctx.stroke();
         }
         
@@ -388,7 +447,7 @@
     
     // Parallax Layer 1 - Far background elements
     function renderParallaxLayer1(camY, biome) {
-        const offset = camY * 0.1;
+        const offset = camY * 0.06;
         
         if (biome.name === 'desert') {
             // Distant dunes
@@ -666,8 +725,6 @@
     
     // Ambient details - floating particles, birds, effects
     function renderAmbientDetails(camY, biome) {
-        if (isMobile) return;
-        
         const time = Date.now() / 1000;
         
         if (biome.name === 'desert') {
@@ -842,54 +899,204 @@
         }
     }
     
-    const PLATFORM_WIDTH_MIN = 80;
-    const PLATFORM_WIDTH_MAX = 180;
     const PLATFORM_HEIGHT = 20;
-    const VERTICAL_GAP_MIN = 80;
-    const VERTICAL_GAP_MAX = 140;
-    const HORIZONTAL_OFFSET_MAX = 200;
+    const VERTICAL_GAP_MIN = 95;
+    const VERTICAL_GAP_MAX = 155;
+    
+    function getPlatformWidthRange() {
+        if (isMobile) return { min: 62, max: 138 };
+        return { min: 80, max: 180 };
+    }
+    
+    // Zig-zag path generation state
+    let pathDirection = 1;
+    let pathStreak = 0;
+    let pathStreakTarget = 3;
+    
+    function heightAtY(y) {
+        return Math.max(0, Math.floor((H - y) / 10));
+    }
+    
+    function getDifficultyTier(h) {
+        if (h < 200) return 0;
+        if (h < 500) return 1;
+        if (h < 900) return 2;
+        return 3;
+    }
+    
+    function getVerticalGap(estHeight) {
+        const tier = getDifficultyTier(estHeight);
+        let min = VERTICAL_GAP_MIN;
+        let max = VERTICAL_GAP_MAX;
+        if (tier >= 1) { min += 5; max += 8; }
+        if (tier >= 2) { min += 3; max += 5; }
+        return min + Math.random() * (max - min);
+    }
+    
+    function getMaxHorizontalReach(gapY, tier) {
+        return Math.min(W * 0.32, 60 + gapY * 0.3 + tier * 12);
+    }
+    
+    function computePlatformX(lastPlatform, y, width, estHeight) {
+        const tier = getDifficultyTier(estHeight);
+        const margin = 42;
+        const lastCenter = lastPlatform.x + lastPlatform.width / 2;
+        const gapY = Math.max(40, lastPlatform.y - y);
+        const minSep = 55 + tier * 8;
+        const maxReach = getMaxHorizontalReach(gapY, tier);
+        
+        if (pathStreak >= pathStreakTarget) {
+            pathDirection *= -1;
+            pathStreak = 0;
+            pathStreakTarget = 2 + Math.floor(Math.random() * 3);
+        }
+        pathStreak++;
+        
+        const step = minSep + Math.random() * Math.max(10, maxReach - minSep);
+        let targetCenter = lastCenter + pathDirection * step;
+        
+        if (Math.abs(targetCenter - lastCenter) > maxReach) {
+            targetCenter = lastCenter + pathDirection * maxReach;
+        }
+        if (Math.abs(targetCenter - lastCenter) < minSep) {
+            targetCenter = lastCenter + pathDirection * minSep;
+        }
+        
+        if (Math.random() < 0.08) {
+            const roll = Math.random();
+            if (roll < 0.33) targetCenter = W * 0.3 + Math.random() * 40;
+            else if (roll < 0.66) targetCenter = W * 0.5 + (Math.random() - 0.5) * 40;
+            else targetCenter = W * 0.7 + (Math.random() - 0.5) * 40;
+            
+            const dist = Math.abs(targetCenter - lastCenter);
+            if (dist > maxReach) {
+                targetCenter = lastCenter + pathDirection * (maxReach * 0.8);
+            }
+        }
+        
+        let x = targetCenter - width / 2;
+        return Math.max(margin, Math.min(W - width - margin, x));
+    }
+    
+    function applyPlatformModifiers(platform, estHeight) {
+        const tier = getDifficultyTier(estHeight);
+        
+        if (tier >= 1 && Math.random() < 0.1 + tier * 0.02) {
+            platform.type = 'cracked';
+            platform.cracked = true;
+            platform.crackTimer = 0;
+            platform.cracking = false;
+        }
+        if (tier >= 2 && Math.random() < 0.09) {
+            platform.type = 'falling';
+            platform.falling = false;
+            platform.fallDelay = 0;
+            platform.fallVy = 0;
+        }
+    }
+    
+    function spawnObstaclesForPlatform(platform, lastPlatform, estHeight) {
+        const tier = getDifficultyTier(estHeight);
+        
+        const midX = lastPlatform
+            ? (lastPlatform.x + lastPlatform.width / 2 + platform.x + platform.width / 2) / 2
+            : platform.x + platform.width / 2;
+        const midY = lastPlatform
+            ? (lastPlatform.y + platform.y) / 2 - 50
+            : platform.y - 40;
+        
+        // Tier 0 (0-200m): gentle push traps
+        if (tier === 0 && Math.random() < 0.04) {
+            spawnTrap('push', midX, midY, platform);
+        }
+        
+        // Tier 1 (200-500m): push + saw blades
+        if (tier === 1) {
+            if (Math.random() < 0.08) {
+                spawnTrap('push', midX, midY, platform);
+            }
+            if (Math.random() < 0.05) {
+                spawnTrap('saw', midX, midY - 30, platform);
+            }
+        }
+        
+        // Tier 2 (500-900m): wind + laserGate + saw + spike
+        if (tier === 2) {
+            if (Math.random() < 0.1) {
+                spawnTrap('wind', midX, midY, platform);
+            }
+            if (Math.random() < 0.07) {
+                spawnTrap('laserGate', platform.x + platform.width / 2, platform.y);
+            }
+            if (Math.random() < 0.06) {
+                spawnTrap('saw', midX, midY - 30, platform);
+            }
+            if (Math.random() < 0.05) {
+                spawnTrap('spike', platform.x + platform.width * 0.3, platform.y, platform);
+            }
+        }
+        
+        // Tier 3 (900m+): all traps, higher frequency
+        if (tier >= 3) {
+            if (Math.random() < 0.12) {
+                spawnTrap('wind', midX, midY, platform);
+            }
+            if (Math.random() < 0.09) {
+                spawnTrap('laserGate', platform.x + platform.width / 2, platform.y);
+            }
+            if (Math.random() < 0.08) {
+                spawnTrap('saw', midX, midY - 30, platform);
+            }
+            if (Math.random() < 0.07) {
+                spawnTrap('spike', platform.x + platform.width * 0.3, platform.y, platform);
+            }
+            if (Math.random() < 0.06) {
+                spawnTrap('push', midX, midY, platform);
+            }
+        }
+    }
     
     // Biome System - Detailed Visual Settings
     const BIOMES = [
         { 
             name: 'desert', start: 0, 
-            bg: '#1a1510', bgAlt: '#2a1f15',
-            platforms: '#d4a574', accent: '#c9956c', highlight: '#f0d9b5',
+            bg: '#1e1812', bgAlt: '#2a2218',
+            platforms: '#c9a066', accent: '#a8845a', highlight: '#e8d4b0',
             decorations: ['sand', 'cracks', 'dust'],
-            particles: { color: '#d4a574', count: 2 },
-            shimmer: { color: 'rgba(255,200,100,0.1)', speed: 0.02 }
+            particles: { color: '#d4b896', count: 2 },
+            shimmer: { color: 'rgba(255,220,180,0.06)', speed: 0.015 }
         },
         { 
             name: 'jungle', start: 200, 
-            bg: '#0a1a0a', bgAlt: '#0f2515',
-            platforms: '#2d5a27', accent: '#4a7c43', highlight: '#6ba85c',
+            bg: '#0c1810', bgAlt: '#142820',
+            platforms: '#3d6b38', accent: '#5a8f52', highlight: '#8bc47a',
             decorations: ['leaves', 'vines', 'moss'],
-            particles: { color: '#6ba85c', count: 3 },
-            shimmer: { color: 'rgba(100,200,100,0.08)', speed: 0.03 }
+            particles: { color: '#7ab86a', count: 2 },
+            shimmer: { color: 'rgba(120,200,120,0.05)', speed: 0.02 }
         },
         { 
             name: 'ice', start: 500, 
-            bg: '#0a1520', bgAlt: '#102030',
-            platforms: '#7cc8e8', accent: '#a8dcf0', highlight: '#ffffff',
+            bg: '#101a22', bgAlt: '#182830',
+            platforms: '#8ecae6', accent: '#b8dff0', highlight: '#f0f8ff',
             decorations: ['crystals', 'snow', 'frost'],
-            particles: { color: '#ffffff', count: 4 },
-            shimmer: { color: 'rgba(150,220,255,0.15)', speed: 0.04 }
+            particles: { color: '#e8f4ff', count: 3 },
+            shimmer: { color: 'rgba(180,220,255,0.08)', speed: 0.025 }
         },
         { 
             name: 'cyber', start: 800, 
-            bg: '#0f0a1a', bgAlt: '#150f25',
-            platforms: '#8b5cf6', accent: '#a78bfa', highlight: '#c4b5fd',
+            bg: '#12101c', bgAlt: '#1a1628',
+            platforms: '#7c6aad', accent: '#9b8fc9', highlight: '#c8bde8',
             decorations: ['lines', 'panels', 'glow'],
-            particles: { color: '#c4b5fd', count: 3 },
-            shimmer: { color: 'rgba(139,92,246,0.2)', speed: 0.05 }
+            particles: { color: '#b8a8e0', count: 2 },
+            shimmer: { color: 'rgba(140,120,200,0.1)', speed: 0.03 }
         },
         { 
             name: 'void', start: 1200, 
-            bg: '#050208', bgAlt: '#0a0410',
-            platforms: '#1a0a25', accent: '#8b5cf6', highlight: '#c4b5fd',
+            bg: '#08060e', bgAlt: '#100c18',
+            platforms: '#2a1838', accent: '#6b5a8f', highlight: '#a898c8',
             decorations: ['glitch', 'void', 'distortion'],
-            particles: { color: '#8b5cf6', count: 5 },
-            shimmer: { color: 'rgba(139,92,246,0.25)', speed: 0.08 }
+            particles: { color: '#8b7ab8', count: 3 },
+            shimmer: { color: 'rgba(120,100,160,0.12)', speed: 0.035 }
         }
     ];
     
@@ -915,264 +1122,168 @@
     let voidWaveActive = false;
     let voidWaveTimer = 0;
     
-    let autoJumpCooldown = 0;
-    
-    // Input
-    const input = {
-        left: false,
-        right: false,
-        jump: false,
-        jumpPressed: false,
-        touchX: 0,
-        touchActive: false
-    };
-    
-    let inputCooldown = { left: 0, right: 0, jump: 0 };
-    let jumpButtonPressed = false;
-    let autoJumpButtonPressed = false;
-    
     // Platform Generation
     let lastPlatformY = 0;
     let generatedUpTo = 0;
     
     function generatePlatform(y) {
-        const biome = getCurrentBiome();
-        const difficulty = Math.min(height / 500, 1);
+        const estHeight = heightAtY(y);
+        let biome = BIOMES[0];
+        for (let b of BIOMES) {
+            if (estHeight >= b.start) biome = b;
+        }
+        const tier = getDifficultyTier(estHeight);
+        const pw = getPlatformWidthRange();
+        const width = pw.min + Math.random() * (pw.max - pw.min) * (1 - tier * 0.06);
         
-        const width = PLATFORM_WIDTH_MIN + Math.random() * (PLATFORM_WIDTH_MAX - PLATFORM_WIDTH_MIN) * (1 - difficulty * 0.3);
-        
+        const lastPlatform = platforms.length > 0 ? platforms[platforms.length - 1] : null;
         let x;
-        if (platforms.length === 0) {
+        if (!lastPlatform) {
             x = W / 2 - width / 2;
         } else {
-            const lastPlatform = platforms[platforms.length - 1];
-            const lastCenter = lastPlatform.x + lastPlatform.width / 2;
-            const maxOffset = HORIZONTAL_OFFSET_MAX * (0.5 + difficulty * 0.5);
-            x = lastCenter - width / 2 + (Math.random() - 0.5) * maxOffset * 2;
-            x = Math.max(50, Math.min(W - width - 50, x));
+            x = computePlatformX(lastPlatform, y, width, estHeight);
         }
         
         const platform = {
             x, y, width, height: PLATFORM_HEIGHT,
             type: 'normal',
             color: biome.platforms,
+            biomeName: biome.name,
             cracked: false,
             crackTimer: 0,
-            cracking: false
+            cracking: false,
+            animPhase: Math.random() * Math.PI * 2,
+            squash: 0,
+            glow: 0
         };
         
-        // Cracked platforms (0-300m range)
-        if (height > 50 && height < 350 && Math.random() < 0.1 + difficulty * 0.15) {
-            platform.type = 'cracked';
-            platform.cracked = true;
-            platform.crackTimer = 0;
-            platform.cracking = false;
-        }
-        
-        // Collapsing platforms (700m+)
-        if (height > 700 && Math.random() < 0.05 + (height - 700) * 0.0001) {
-            platform.type = 'collapsing';
-            platform.collapsing = false;
-            platform.collapseTimer = 0;
-            platform.triggered = false;
-        }
-        
+        applyPlatformModifiers(platform, estHeight);
         platforms.push(platform);
         
-        // Coins
-        if (Math.random() < 0.3) {
-            const coinX = x + Math.random() * (width - 20) + 10;
-            coins_arr.push({ x: coinX, y: y - 30, collected: false, bobOffset: Math.random() * Math.PI * 2 });
+        if (Math.random() < 0.28) {
+            coins_arr.push({
+                x: x + Math.random() * (width - 20) + 10,
+                y: y - 28,
+                collected: false,
+                bobOffset: Math.random() * Math.PI * 2
+            });
         }
         
-        // Traps (based on height and difficulty)
-        if (height > 20 && Math.random() < 0.15 + difficulty * 0.25) {
-            let availableTypes = [];
-            
-            // Base traps (0-300m)
-            availableTypes = ['moving', 'falling', 'hammer', 'push'];
-            
-            // Laser gates (300m+)
-            if (height >= 300) {
-                availableTypes.push('laserGate');
-            }
-            
-            // Collapsing traps (700m+)
-            if (height >= 700) {
-                availableTypes.push('collapsing');
-            }
-            
-            const trapType = availableTypes[Math.floor(Math.random() * availableTypes.length)];
-            spawnTrap(trapType, x + width / 2, y);
-        }
-        
+        spawnObstaclesForPlatform(platform, lastPlatform, estHeight);
         return platform;
     }
     
-    function spawnTrap(type, x, y) {
+    function spawnTrap(type, x, y, refPlatform) {
         switch(type) {
-            case 'moving':
+            case 'wind': {
+                const dir = pathDirection || (Math.random() > 0.5 ? 1 : -1);
                 traps.push({
-                    type: 'moving', x, y,
-                    width: 100, height: 15,
-                    vx: (Math.random() > 0.5 ? 1 : -1) * (2 + Math.random() * 2),
-                    minX: 50, maxX: W - 150,
-                    color: '#ff6b6b'
+                    type: 'wind',
+                    x: x - 70,
+                    y: y - 70,
+                    width: 140,
+                    height: 120,
+                    strength: 1.1 + Math.random() * 0.7,
+                    direction: dir,
+                    color: 'rgba(150,210,230,0.45)'
                 });
                 break;
-            case 'falling':
-                traps.push({
-                    type: 'falling', x, y,
-                    width: 80, height: 15,
-                    fallTimer: 0, falling: false, vy: 0,
-                    color: '#f97316'
-                });
-                break;
-            case 'hammer':
-                traps.push({
-                    type: 'hammer', x, y: y - 60,
-                    width: 20, height: 60,
-                    angle: 0, speed: 0.05 + Math.random() * 0.05,
-                    color: '#a1a1aa'
-                });
-                break;
-            case 'push':
-                traps.push({
-                    type: 'push', x, y: y - 25,
-                    width: 40, height: 25,
-                    vx: 0, pushDir: 1, pushTimer: 0,
-                    color: '#84cc16'
-                });
-                break;
-            case 'laser':
-                traps.push({
-                    type: 'laser', x, y: y - 100,
-                    width: 5, height: 100,
-                    active: true, timer: 0, interval: 60 + Math.random() * 60,
-                    color: '#ef4444'
-                });
-                break;
-            case 'ice':
-                traps.push({
-                    type: 'ice', x, y,
-                    width: 80 + Math.random() * 60, height: 12,
-                    color: '#67e8f9'
-                });
-                break;
-            case 'bounce':
-                traps.push({
-                    type: 'bounce', x, y,
-                    width: 50, height: 15,
-                    bounceForce: -20,
-                    color: '#fbbf24'
-                });
-                break;
-            case 'fake':
-                traps.push({
-                    type: 'fake', x, y,
-                    width: 60, height: 15,
-                    breakTimer: 0, broken: false,
-                    color: '#a78bfa'
-                });
-                break;
-            case 'wind':
-                traps.push({
-                    type: 'wind', x, y,
-                    width: 100, height: 200,
-                    strength: 3 + Math.random() * 2,
-                    direction: Math.random() > 0.5 ? 1 : -1,
-                    color: '#22d3d3'
-                });
-                break;
-            case 'gravity':
-                traps.push({
-                    type: 'gravity', x, y,
-                    width: 80, height: 150,
-                    strength: 0.3,
-                    color: '#6366f1'
-                });
-                break;
-            case 'walls':
-                traps.push({
-                    type: 'walls', x: x < W / 2 ? 0 : W - 60,
-                    y: y - 100,
-                    width: 60, height: 150,
-                    vx: x < W / 2 ? 2 : -2,
-                    color: '#dc2626'
-                });
-                break;
-            case 'swing':
-                traps.push({
-                    type: 'swing', x, y: y - 80,
-                    length: 80,
-                    angle: Math.random() * 0.5,
-                    angleVel: 0,
-                    color: '#f59e0b'
-                });
-                break;
+            }
             case 'laserGate':
                 traps.push({
-                    type: 'laserGate', x, y: y - 150,
-                    width: 4, height: 150,
+                    type: 'laserGate',
+                    x: x - 3,
+                    y: y - 120,
+                    width: 6,
+                    height: 120,
                     active: false,
                     warning: false,
+                    charging: false,
                     timer: 0,
-                    warningTime: 40,
-                    activeTime: 30,
-                    interval: 90 + Math.random() * 30,
-                    color: '#ff0044'
+                    warningTime: 70,
+                    chargeTime: 35,
+                    activeTime: 22,
+                    interval: 130 + Math.random() * 50,
+                    color: '#c97a9a'
                 });
                 break;
-            case 'collapsing':
+            case 'push': {
+                const dir = Math.random() > 0.5 ? 1 : -1;
                 traps.push({
-                    type: 'collapsing', x, y: y - 20,
-                    width: 60, height: 20,
-                    triggered: false,
-                    timer: 0,
-                    delay: 60,
-                    falling: false,
-                    vy: 0,
-                    color: '#dc2626'
+                    type: 'push',
+                    x: x - 50,
+                    y: y - 50,
+                    width: 100,
+                    height: 80,
+                    strength: 0.8 + Math.random() * 0.5,
+                    direction: dir,
+                    color: 'rgba(255,180,100,0.35)',
+                    pulse: 0
                 });
                 break;
+            }
+            case 'saw': {
+                traps.push({
+                    type: 'saw',
+                    x: x - 18,
+                    y: y - 18,
+                    radius: 18,
+                    rotation: 0,
+                    rotSpeed: 0.12 + Math.random() * 0.06,
+                    moveRange: 40 + Math.random() * 30,
+                    moveSpeed: 0.02 + Math.random() * 0.015,
+                    baseX: x - 18,
+                    baseY: y - 18,
+                    moveAxis: Math.random() > 0.5 ? 'x' : 'y',
+                    color: '#ff4444'
+                });
+                break;
+            }
+            case 'spike': {
+                traps.push({
+                    type: 'spike',
+                    x: x,
+                    y: y - 14,
+                    width: 30,
+                    height: 14,
+                    color: '#cc3333'
+                });
+                break;
+            }
         }
     }
     
     // Particles
     function spawnParticle(x, y, vx, vy, color, life, size) {
-        if (particles.length < MAX_PARTICLES) {
-            particles.push({ x, y, vx, vy, color, life, maxLife: life, size });
-        }
+        particles.push({ x, y, vx, vy, color, life, maxLife: life, size });
     }
     
-    function spawnLandingDust(x, y) {
-        const count = isMobile ? 4 : 8;
-        for (let i = 0; i < count; i++) {
-            const angle = Math.PI + (Math.random() - 0.5) * Math.PI;
-            const speed = 2 + Math.random() * 3;
+    function spawnBounceParticles(x, y, color) {
+        for (let i = 0; i < 4; i++) {
             spawnParticle(
-                x, y,
-                Math.cos(angle) * speed,
-                Math.sin(angle) * speed - 1,
-                '#ffffff',
-                20 + Math.random() * 10,
-                3 + Math.random() * 3
-            );
-        }
-    }
-    
-    function spawnJumpEffect(x, y) {
-        const count = isMobile ? 3 : 5;
-        for (let i = 0; i < count; i++) {
-            spawnParticle(
-                x + (Math.random() - 0.5) * 20,
+                x + (Math.random() - 0.5) * 16,
                 y,
-                (Math.random() - 0.5) * 3,
-                Math.random() * 2,
-                '#4ade80',
-                15,
-                2 + Math.random() * 2
+                (Math.random() - 0.5) * 1.5,
+                -0.5 - Math.random() * 1.5,
+                color || '#e8e0d0',
+                18 + Math.random() * 8,
+                1.5 + Math.random() * 1.5
             );
+        }
+    }
+    
+    function triggerPlatformBounce(p) {
+        p.squash = 1;
+        p.glow = 1;
+    }
+    
+    function updatePlatformAnims() {
+        for (let p of platforms) {
+            if (p.removed) continue;
+            p.squash *= 0.82;
+            if (p.squash < 0.01) p.squash = 0;
+            p.glow *= 0.9;
+            if (p.glow < 0.01) p.glow = 0;
         }
     }
     
@@ -1192,20 +1303,29 @@
         player.vx = 0;
         player.vy = 0;
         player.grounded = false;
-        player.coyoteTime = 0;
-        player.jumpBuffer = 0;
         player.squash = 1;
         player.stretch = 1;
         player.trail = [];
+        cameraY = player.y - H / 2;
+        touchActive = false;
         
         lastPlatformY = H - 50;
         generatedUpTo = H - 50;
+        pathDirection = Math.random() > 0.5 ? 1 : -1;
+        pathStreak = 0;
+        pathStreakTarget = 2 + Math.floor(Math.random() * 2);
         
-        const startPlatform = { x: W / 2 - 100, y: H - 50, width: 200, height: PLATFORM_HEIGHT, type: 'normal', color: getCurrentBiome().platforms };
+        const startBiome = getCurrentBiome();
+        const startPlatform = {
+            x: W / 2 - 100, y: H - 50, width: 200, height: PLATFORM_HEIGHT,
+            type: 'normal', color: startBiome.platforms, biomeName: startBiome.name,
+            animPhase: 0, squash: 0, glow: 0
+        };
         platforms.push(startPlatform);
         
         while (generatedUpTo > -H) {
-            generatedUpTo -= VERTICAL_GAP_MIN + Math.random() * (VERTICAL_GAP_MAX - VERTICAL_GAP_MIN);
+            const estH = heightAtY(generatedUpTo);
+            generatedUpTo -= getVerticalGap(estH);
             generatePlatform(generatedUpTo);
         }
     }
@@ -1229,9 +1349,8 @@
         player.x = spawnPlatform.x + spawnPlatform.width / 2;
         player.y = spawnPlatform.y - player.height;
         player.vx = 0;
-        player.vy = 0;
-        player.grounded = true;
-        player.coyoteTime = COYOTE_TIME;
+        player.vy = BOUNCE_FORCE * 0.5;
+        player.grounded = false;
     }
     
     // Update
@@ -1240,78 +1359,36 @@
         
         const biome = getCurrentBiome();
         
-        // Input cooldowns
-        if (inputCooldown.left > 0) inputCooldown.left--;
-        if (inputCooldown.right > 0) inputCooldown.right--;
-        if (inputCooldown.jump > 0) inputCooldown.jump--;
-        if (autoJumpCooldown > 0) autoJumpCooldown--;
-        
-        // Player Input
-        let moveX = 0;
-        if (input.left && inputCooldown.left === 0) moveX -= 1;
-        if (input.right && inputCooldown.right === 0) moveX += 1;
-        
-        // Touch movement - player follows finger position smoothly
-        if (isMobile && input.touchActive && state === GameState.PLAYING) {
-            const playerCenterX = player.x + player.width / 2;
-            const diff = input.touchX - playerCenterX;
-            const moveStrength = 0.15;
-            player.vx += diff * moveStrength;
-            player.vx = Math.max(-MOVE_SPEED, Math.min(MOVE_SPEED, player.vx));
-            if (Math.abs(diff) > 10) {
-                player.facingRight = diff > 0;
+        // Horizontal movement — smooth, relaxing
+        if (isMobile && touchActive) {
+            const targetX = touchTargetX - player.width / 2;
+            const dx = targetX - player.x;
+            player.x += dx * TOUCH_FOLLOW_SMOOTH;
+            player.vx *= 0.7;
+            if (Math.abs(dx) > 1) player.facingRight = dx > 0;
+        } else {
+            let moveX = 0;
+            if (input.left) moveX -= 1;
+            if (input.right) moveX += 1;
+            if (moveX !== 0) {
+                player.vx += moveX * MOVE_SPEED * 0.22;
+                player.facingRight = moveX > 0;
             }
+            player.vx *= AIR_FRICTION;
         }
-        
-        // Auto jump
-        if (autoJumpEnabled && player.grounded && autoJumpCooldown === 0) {
-            input.jumpPressed = true;
-        }
-        
-        if (moveX !== 0) {
-            player.vx += moveX * MOVE_SPEED * 0.3;
-            player.facingRight = moveX > 0;
-            inputCooldown.left = input.left ? 3 : 0;
-            inputCooldown.right = input.right ? 3 : 0;
-        }
-        
-        // Apply friction
-        const currentFriction = player.grounded ? FRICTION : AIR_FRICTION;
-        player.vx *= currentFriction;
         
         // Gravity
         player.vy += GRAVITY;
         
-        // Jump buffer from input
-        if (input.jumpPressed) {
-            player.jumpBuffer = JUMP_BUFFER_TIME;
-            input.jumpPressed = false;
-        }
-        
-        // Auto-jump when holding space (only trigger once per ground)
-        const canJump = player.grounded || player.coyoteTime > 0;
-        if (input.jumpHeld && canJump && autoJumpCooldown === 0) {
-            player.jumpBuffer = JUMP_BUFFER_TIME;
-        }
-        
-        if (player.jumpBuffer > 0 && canJump) {
-            player.vy = JUMP_FORCE;
-            player.grounded = false;
-            player.coyoteTime = 0;
-            player.jumpBuffer = 0;
-            player.stretch = 1.3;
-            player.squash = 0.7;
-            spawnJumpEffect(player.x + player.width / 2, player.y + player.height);
-            AudioSystem.play('jump');
-            autoJumpCooldown = 8;
-        }
-        
-        if (player.jumpBuffer > 0) player.jumpBuffer--;
-        if (player.coyoteTime > 0) player.coyoteTime--;
-        
         // Move
         player.x += player.vx;
         player.y += player.vy;
+        
+        // Smooth camera
+        const targetCamY = isMobile
+            ? player.y - H * 0.4
+            : player.y - H / 2;
+        cameraY += (targetCamY - cameraY) * CAMERA_SMOOTH;
         
         // Squash/stretch recovery
         player.squash += (1 - player.squash) * 0.2;
@@ -1321,119 +1398,79 @@
         player.trail.unshift({ x: player.x + player.width / 2, y: player.y + player.height / 2 });
         if (player.trail.length > player.maxTrail) player.trail.pop();
         
-        // Platform collision
+        // Platform collision — auto bounce
         player.grounded = false;
         
         for (let p of platforms) {
             if (p.removed) continue;
             
-            // Check if landing on platform
             if (player.vy >= 0 &&
-                player.x + player.width > p.x &&
-                player.x < p.x + p.width &&
+                player.x + player.width > p.x + 4 &&
+                player.x < p.x + p.width - 4 &&
                 player.y + player.height > p.y &&
-                player.y + player.height < p.y + p.height + player.vy + 5) {
+                player.y + player.height < p.y + p.height + player.vy + 6) {
                 
                 player.y = p.y - player.height;
+                player.vy = BOUNCE_FORCE;
+                player.stretch = 1.12;
+                player.squash = 0.88;
+                triggerPlatformBounce(p);
+                spawnBounceParticles(player.x + player.width / 2, p.y, biome.accent);
+                AudioSystem.play('bounce');
                 
-                if (player.vy > 5) {
-                    player.squash = 1.4;
-                    player.stretch = 0.6;
-                    spawnLandingDust(player.x + player.width / 2, p.y);
-                    AudioSystem.play('land');
-                }
-                
-                // Trigger cracked platforms
                 if (p.cracked && !p.cracking) {
                     p.cracking = true;
                     p.crackTimer = 0;
                 }
-                
-                // Trigger collapsing platforms
-                if (p.type === 'collapsing' && !p.triggered) {
-                    p.triggered = true;
-                    p.collapseTimer = 0;
+                if (p.type === 'falling' && !p.falling) {
+                    p.falling = true;
+                    p.fallDelay = 50;
+                    p.fallVy = 0;
                 }
-                
-                player.vy = 0;
-                player.grounded = true;
-                player.coyoteTime = COYOTE_TIME;
             }
         }
         
-        // Trap collision
+        updatePlatformAnims();
+        
+        // Obstacles — wind (gentle), laser gate (fair, deadly only when active)
         for (let t of traps) {
             if (t.removed) continue;
             
-            let collision = false;
-            let tx = t.x, ty = t.y, tw = t.width, th = t.height;
-            
-            if (t.type === 'hammer') {
-                const cos = Math.cos(t.angle);
-                const sin = Math.sin(t.angle);
-                tx = t.x - tw / 2;
-                ty = t.y;
-                collision = rectCollision(player.x, player.y, player.width, player.height, tx, ty, tw, th);
-                if (collision) {
-                    const hitX = player.x + player.width / 2 - t.x;
-                    player.vx += hitX * 0.3;
-                    player.vy = -8;
-                    screenShake.intensity = 10;
+            if (t.type === 'wind') {
+                if (rectCollision(player.x, player.y, player.width, player.height, t.x, t.y, t.width, t.height)) {
+                    player.vx += t.direction * t.strength * 0.045;
                 }
-            } else if (t.type === 'swing') {
-                const sx = t.x + Math.sin(t.angle) * t.length;
-                const sy = t.y + Math.cos(t.angle) * t.length;
-                const ballDist = Math.hypot(player.x + player.width / 2 - sx, player.y + player.height / 2 - sy);
-                if (ballDist < 25) {
-                    collision = true;
-                    const angle = Math.atan2(player.y + player.height / 2 - sy, player.x + player.width / 2 - sx);
-                    player.vx += Math.cos(angle) * 8;
-                    player.vy += Math.sin(angle) * 8 - 5;
-                    screenShake.intensity = 8;
-                }
-            } else if (t.type === 'laser' && t.active) {
-                collision = rectCollision(player.x, player.y, player.width, player.height, tx - 2, ty, tw + 4, th);
             } else if (t.type === 'laserGate' && t.active) {
-                collision = rectCollision(player.x, player.y, player.width, player.height, tx - 5, ty, tw + 10, th);
-            } else if (t.type === 'collapsing' && t.falling) {
-                const dist = Math.hypot(player.x + player.width / 2 - (t.x + t.width / 2), player.y + player.height / 2 - (t.y + t.height / 2));
-                if (dist < 40 && player.y < t.y) {
-                    collision = true;
-                }
-            } else if (t.type === 'walls') {
-                collision = rectCollision(player.x, player.y, player.width, player.height, tx, ty, tw, th);
-            } else if (t.type === 'moving' || t.type === 'falling' || t.type === 'ice' || t.type === 'bounce' || t.type === 'fake' || t.type === 'push') {
-                collision = rectCollision(player.x, player.y, player.width, player.height, tx, ty, tw, th);
-            } else if (t.type === 'wind' || t.type === 'gravity') {
-                if (rectCollision(player.x, player.y, player.width, player.height, tx, ty, tw, th)) {
-                    if (t.type === 'wind') {
-                        player.vx += t.direction * t.strength * 0.1;
-                    } else {
-                        player.vy += t.strength;
-                    }
-                }
-            }
-            
-            if (collision && t.type !== 'wind' && t.type !== 'gravity' && t.type !== 'swing') {
-                if (t.type === 'bounce') {
-                    player.vy = t.bounceForce;
-                    player.stretch = 1.4;
-                    player.squash = 0.6;
-                    screenShake.intensity = 5;
-                } else if (t.type === 'push') {
-                    player.vx += t.pushDir * 8;
-                } else if (t.type === 'moving') {
-                    player.vx += t.vx * 0.5;
-                    player.x += t.vx;
-                } else if (t.type !== 'fake') {
+                if (rectCollision(player.x, player.y, player.width, player.height, t.x - 4, t.y, t.width + 8, t.height)) {
                     die();
                     return;
                 }
-            }
-            
-            if (t.type === 'fake' && collision && !t.broken) {
-                t.broken = true;
-                t.breakTimer = 10;
+            } else if (t.type === 'push') {
+                if (rectCollision(player.x, player.y, player.width, player.height, t.x, t.y, t.width, t.height)) {
+                    player.vx += t.direction * t.strength * 0.06;
+                    t.pulse = 1;
+                }
+                t.pulse *= 0.92;
+            } else if (t.type === 'saw') {
+                t.rotation += t.rotSpeed;
+                const moveOffset = Math.sin(Date.now() * t.moveSpeed * 0.06) * t.moveRange;
+                if (t.moveAxis === 'x') {
+                    t.x = t.baseX + moveOffset;
+                } else {
+                    t.y = t.baseY + moveOffset;
+                }
+                const sawLeft = t.x - 4;
+                const sawTop = t.y - 4;
+                const sawSize = t.radius * 2 + 8;
+                if (rectCollision(player.x, player.y, player.width, player.height, sawLeft, sawTop, sawSize, sawSize)) {
+                    die();
+                    return;
+                }
+            } else if (t.type === 'spike') {
+                if (rectCollision(player.x, player.y, player.width, player.height, t.x, t.y, t.width, t.height)) {
+                    die();
+                    return;
+                }
             }
         }
         
@@ -1446,181 +1483,103 @@
                 coinsThisRun++;
                 coins++;
                 AudioSystem.play('coin');
-                for (let i = 0; i < 5; i++) {
-                    spawnParticle(c.x, c.y, (Math.random() - 0.5) * 5, -Math.random() * 5, '#fbbf24', 20, 4);
+                for (let i = 0; i < 3; i++) {
+                    spawnParticle(c.x, c.y, (Math.random() - 0.5) * 3, -Math.random() * 3, '#e8c878', 18, 2.5);
                 }
             }
         }
         
-        // Update traps
+        // Update obstacles
         for (let t of traps) {
             if (t.removed) continue;
-            
-            switch(t.type) {
-                case 'moving':
-                    t.x += t.vx;
-                    if (t.x < t.minX || t.x > t.maxX) t.vx *= -1;
-                    break;
-                case 'falling':
-                    if (player.grounded) {
-                        const dist = Math.hypot(player.x - t.x, player.y + player.height - t.y);
-                        if (dist < t.width) t.falling = true;
-                    }
-                    if (t.falling) {
-                        t.vy += 0.5;
-                        t.y += t.vy;
-                        if (t.y > lastPlatformY + 500) t.removed = true;
-                    }
-                    break;
-                case 'hammer':
-                    t.angle += t.speed;
-                    break;
-                case 'push':
-                    t.pushTimer++;
-                    if (t.pushTimer > 30) {
-                        t.pushDir *= -1;
-                        t.pushTimer = 0;
-                    }
-                    t.x += t.pushDir * 3;
-                    break;
-                case 'laser':
-                    t.timer++;
-                    if (t.timer > t.interval) {
-                        t.active = !t.active;
-                        t.timer = 0;
-                    }
-                    break;
-                case 'fake':
-                    if (t.broken && t.breakTimer > 0) {
-                        t.breakTimer--;
-                        if (t.breakTimer === 0) {
-                            t.removed = true;
-                            platforms = platforms.filter(p => p !== t);
-                        }
-                    }
-                    break;
-                case 'walls':
-                    t.y += t.vx;
-                    if (t.y < checkpointHeight * 10 - 100 || t.y > checkpointHeight * 10 + H) {
-                        t.vx *= -1;
-                    }
-                    break;
-                case 'swing':
-                    t.angleVel += Math.sin(t.angle) * 0.001;
-                    t.angleVel *= 0.999;
-                    t.angle += t.angleVel;
-                    break;
-                case 'laserGate':
-                    t.timer++;
-                    if (t.timer > t.interval) {
-                        if (!t.warning && !t.active) {
-                            t.warning = true;
-                            t.timer = 0;
-                        } else if (t.warning && t.timer > t.warningTime) {
-                            t.warning = false;
-                            t.active = true;
-                            t.timer = 0;
-                        } else if (t.active && t.timer > t.activeTime) {
-                            t.active = false;
-                            t.timer = 0;
-                            t.interval = 90 + Math.random() * 30;
-                        }
-                    }
-                    break;
-                case 'collapsing':
-                    if (t.triggered && !t.falling) {
-                        t.timer++;
-                        if (t.timer > t.delay) {
-                            t.falling = true;
-                            t.vy = 2;
-                        }
-                    }
-                    if (t.falling) {
-                        t.vy += 0.5;
-                        t.y += t.vy;
-                        if (t.y > player.y + H) {
-                            t.removed = true;
-                        }
-                    }
-                    break;
+            if (t.type === 'laserGate') {
+                t.timer++;
+                if (t.timer >= t.interval && !t.warning && !t.charging && !t.active) {
+                    t.warning = true;
+                    t.timer = 0;
+                } else if (t.warning && t.timer > t.warningTime) {
+                    t.warning = false;
+                    t.charging = true;
+                    t.timer = 0;
+                } else if (t.charging && t.timer > t.chargeTime) {
+                    t.charging = false;
+                    t.active = true;
+                    t.timer = 0;
+                } else if (t.active && t.timer > t.activeTime) {
+                    t.active = false;
+                    t.timer = 0;
+                    t.interval = 130 + Math.random() * 50;
+                }
             }
         }
         
-        // Update cracked platforms
+        // Cracked platforms — visible warning, then break
         for (let p of platforms) {
             if (p.cracked && p.cracking && !p.removed) {
                 p.crackTimer++;
-                if (p.crackTimer > 42) { // ~0.7 seconds at 60fps
+                if (p.crackTimer > 55) {
                     p.removed = true;
-                    for (let i = 0; i < 8; i++) {
+                    for (let i = 0; i < 6; i++) {
                         spawnParticle(
                             p.x + Math.random() * p.width,
                             p.y + p.height / 2,
-                            (Math.random() - 0.5) * 4,
-                            (Math.random() - 0.5) * 4 - 2,
-                            '#8b5cf6',
-                            20 + Math.random() * 10,
-                            3 + Math.random() * 3
+                            (Math.random() - 0.5) * 3,
+                            (Math.random() - 0.5) * 3 - 1,
+                            '#a08060',
+                            18 + Math.random() * 8,
+                            2 + Math.random() * 2
                         );
                     }
                 }
             }
         }
         
-        // Update collapsing platforms
+        // Falling platforms — slow drop after bounce
         for (let p of platforms) {
-            if (p.type === 'collapsing' && p.triggered && !p.collapsing) {
-                p.collapseTimer++;
-                if (p.collapseTimer > 60) { // 1 second shake
-                    p.collapsing = true;
-                    p.vy = 1;
+            if (p.type === 'falling' && p.falling && !p.removed) {
+                if (p.fallDelay > 0) {
+                    p.fallDelay--;
+                } else {
+                    p.fallVy = (p.fallVy || 0) + 0.06;
+                    p.y += p.fallVy;
                 }
-            }
-            if (p.type === 'collapsing' && p.collapsing && !p.removed) {
-                p.vy += 0.3;
-                p.y += p.vy;
-                if (p.y > player.y + H) {
-                    p.removed = true;
-                }
+                if (p.y > player.y + H * 1.5) p.removed = true;
             }
         }
         
-        // Void Wave - rare upward push event (1000m+)
-        if (height > 1000 && !voidWaveActive && Math.random() < 0.0001) {
+        // Void wave — rare pressure (900m+)
+        if (height >= 900 && !voidWaveActive && Math.random() < 0.00004) {
             voidWaveActive = true;
-            voidWaveTimer = 30;
-            player.vy = -25;
-            screenShake.intensity = 15;
-            AudioSystem.play('jump');
-            for (let i = 0; i < 20; i++) {
+            voidWaveTimer = 28;
+            player.vy = -13;
+            screenShake.intensity = 3;
+            AudioSystem.play('bounce');
+            for (let i = 0; i < 5; i++) {
                 spawnParticle(
                     player.x + player.width / 2,
                     player.y + player.height / 2,
-                    (Math.random() - 0.5) * 10,
-                    (Math.random() - 0.5) * 10,
-                    '#8b5cf6',
-                    30,
-                    5
+                    (Math.random() - 0.5) * 3,
+                    (Math.random() - 0.5) * 3,
+                    '#9b8fc9',
+                    20,
+                    2
                 );
             }
         }
-        
         if (voidWaveActive) {
             voidWaveTimer--;
-            player.vy -= 1.5;
-            if (voidWaveTimer <= 0) {
-                voidWaveActive = false;
-            }
+            player.vy -= 0.45;
+            if (voidWaveTimer <= 0) voidWaveActive = false;
         }
         
-        // Wall boundaries
+        // Wall boundaries — soft bounce
         if (player.x < 0) {
             player.x = 0;
-            player.vx *= -0.5;
+            player.vx *= -0.35;
         }
         if (player.x + player.width > W) {
             player.x = W - player.width;
-            player.vx *= -0.5;
+            player.vx *= -0.35;
         }
         
         // Update height
@@ -1647,7 +1606,8 @@
         
         // Generate more platforms
         while (generatedUpTo > player.y - H) {
-            generatedUpTo -= VERTICAL_GAP_MIN + Math.random() * (VERTICAL_GAP_MAX - VERTICAL_GAP_MIN);
+            const estH = heightAtY(generatedUpTo);
+            generatedUpTo -= getVerticalGap(estH);
             generatePlatform(generatedUpTo);
         }
         
@@ -1682,11 +1642,10 @@
     
     function die() {
         AudioSystem.play('death');
-        screenShake.intensity = 15;
+        screenShake.intensity = 6;
         
         // Death particles
-        const deathCount = isMobile ? 10 : 20;
-        for (let i = 0; i < deathCount; i++) {
+        for (let i = 0; i < 20; i++) {
             spawnParticle(
                 player.x + player.width / 2,
                 player.y + player.height / 2,
@@ -1701,13 +1660,20 @@
         // Save best
         if (height > bestHeight) {
             bestHeight = height;
-            localStorage.setItem('towerchaos_best', bestHeight);
+            Storage.set('towerchaos_best', bestHeight);
         }
-        localStorage.setItem('towerchaos_coins', coins);
+        Storage.set('towerchaos_coins', coins);
+        
+        runCounter++;
         
         state = GameState.GAMEOVER;
         AudioSystem.play('gameover');
         showGameOver();
+        
+        if (runCounter >= 5) {
+            runCounter = 0;
+            showFullscreenAd();
+        }
     }
     
     function showCheckpointFlash() {
@@ -1729,6 +1695,432 @@
         document.getElementById('game-over').classList.add('active');
     }
     
+    // --- Platform visual helpers (render only; hitbox unchanged) ---
+    function platformRand(p, salt) {
+        const v = Math.sin((p.x * 0.017 + p.y * 0.031 + p.width * 0.009 + salt * 2.41) * 127.1) * 43758.5453;
+        return v - Math.floor(v);
+    }
+    
+    function platformProfile(p) {
+        if (p._visProfile) return p._visProfile;
+        const n = 9 + Math.floor(platformRand(p, 0) * 3);
+        const top = [];
+        const bot = [];
+        for (let i = 0; i <= n; i++) {
+            const t = i / n;
+            const dx = t * p.width;
+            top.push({
+                dx,
+                dy: (platformRand(p, i + 1) - 0.5) * 5,
+                bulge: platformRand(p, i + 50) > 0.72 ? 2 + platformRand(p, i + 51) * 4 : 0
+            });
+            bot.push({
+                dx,
+                dy: (platformRand(p, i + 30) - 0.5) * 3
+            });
+        }
+        const decor = [];
+        const bumpCount = 2 + Math.floor(platformRand(p, 60) * 3);
+        for (let i = 0; i < bumpCount; i++) {
+            decor.push({
+                type: 'bump',
+                x: platformRand(p, 70 + i) * p.width,
+                y: -2 - platformRand(p, 80 + i) * 5,
+                r: 3 + platformRand(p, 90 + i) * 5
+            });
+        }
+        for (let i = 0; i < 3; i++) {
+            decor.push({
+                type: 'chip',
+                x: platformRand(p, 100 + i) * p.width,
+                side: platformRand(p, 110 + i) > 0.5 ? 1 : -1
+            });
+        }
+        p._visProfile = { top, bot, decor, n };
+        return p._visProfile;
+    }
+    
+    function traceChunkPath(px, py, pw, ph, p, profile, depthOffset) {
+        const dy = depthOffset || 0;
+        const topY = py + dy;
+        const botY = py + ph + dy;
+        const leftIn = 2 + platformRand(p, 200) * 5;
+        const rightIn = pw - 2 - platformRand(p, 201) * 5;
+        
+        ctx.beginPath();
+        const t0 = profile.top[0];
+        ctx.moveTo(px + t0.dx + leftIn * 0.3, topY + t0.dy - t0.bulge);
+        
+        for (let i = 1; i < profile.top.length; i++) {
+            const prev = profile.top[i - 1];
+            const cur = profile.top[i];
+            const x0 = px + prev.dx + (i === 1 ? leftIn : 0);
+            const x1 = px + cur.dx + (i === profile.top.length - 1 ? -rightIn * 0.3 : 0);
+            const y0 = topY + prev.dy - prev.bulge;
+            const y1 = topY + cur.dy - cur.bulge;
+            const mx = (x0 + x1) / 2;
+            const my = (y0 + y1) / 2 - (cur.bulge + prev.bulge) * 0.15;
+            ctx.quadraticCurveTo(x0, y0, mx, my);
+            ctx.quadraticCurveTo(x1, y1, x1, y1);
+        }
+        
+        const lastBot = profile.bot[profile.bot.length - 1];
+        ctx.lineTo(px + lastBot.dx - rightIn * 0.2, botY + lastBot.dy + 2);
+        
+        for (let i = profile.bot.length - 2; i >= 0; i--) {
+            const cur = profile.bot[i];
+            const next = profile.bot[i + 1];
+            const x0 = px + cur.dx + (i === 0 ? leftIn : 0);
+            const x1 = px + next.dx;
+            const y0 = botY + cur.dy + 1;
+            const y1 = botY + next.dy + 1;
+            const mx = (x0 + x1) / 2;
+            ctx.quadraticCurveTo(x1, y1, mx, (y0 + y1) / 2);
+            ctx.quadraticCurveTo(x0, y0, x0, y0);
+        }
+        ctx.closePath();
+    }
+    
+    function fillChunkGradient(px, py, pw, ph, p, profile, baseColor, darkColor, depth) {
+        traceChunkPath(px, py, pw, ph, p, profile, depth);
+        const g = ctx.createLinearGradient(px, py + depth, px, py + ph + depth + 8);
+        g.addColorStop(0, baseColor);
+        g.addColorStop(0.55, darkColor);
+        g.addColorStop(1, darkColor);
+        ctx.fillStyle = g;
+        ctx.fill();
+    }
+    
+    function drawDesertChunk(px, py, pw, ph, p, profile, biome, time) {
+        const depth = 7;
+        const base = p.color || biome.platforms;
+        const dark = biome.accent;
+        const deep = '#7a5c38';
+        
+        ctx.fillStyle = 'rgba(0,0,0,0.18)';
+        traceChunkPath(px + 3, py + 5, pw, ph, p, profile, 0);
+        ctx.fill();
+        
+        fillChunkGradient(px, py, pw, ph, p, profile, dark, deep, depth);
+        traceChunkPath(px, py, pw, ph, p, profile, 0);
+        const topG = ctx.createLinearGradient(px, py, px, py + ph * 0.6);
+        topG.addColorStop(0, base);
+        topG.addColorStop(1, dark);
+        ctx.fillStyle = topG;
+        ctx.fill();
+        
+        traceChunkPath(px, py, pw, ph, p, profile, 0);
+        ctx.strokeStyle = 'rgba(60,40,25,0.35)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        
+        ctx.fillStyle = 'rgba(90,60,35,0.25)';
+        for (let i = 0; i < 5; i++) {
+            const sx = px + platformRand(p, 300 + i) * pw;
+            const sy = py + 4 + platformRand(p, 310 + i) * (ph - 4);
+            ctx.fillRect(sx, sy, 4 + platformRand(p, 320 + i) * 8, 2);
+        }
+        
+        ctx.strokeStyle = 'rgba(50,35,20,0.45)';
+        ctx.lineWidth = 0.8;
+        for (let i = 0; i < 3; i++) {
+            const cx = px + pw * (0.2 + platformRand(p, 330 + i) * 0.6);
+            ctx.beginPath();
+            ctx.moveTo(cx, py + 2);
+            ctx.lineTo(cx + (platformRand(p, 340 + i) - 0.5) * 12, py + ph * 0.7);
+            ctx.stroke();
+        }
+        
+        profile.decor.forEach(d => {
+            if (d.type === 'bump') {
+                ctx.fillStyle = base;
+                ctx.beginPath();
+                ctx.ellipse(px + d.x, py + d.y, d.r, d.r * 0.55, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = 'rgba(240,210,160,0.4)';
+                ctx.beginPath();
+                ctx.ellipse(px + d.x - 1, py + d.y - 1, d.r * 0.5, d.r * 0.3, 0, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        });
+    }
+    
+    function drawJungleChunk(px, py, pw, ph, p, profile, biome, time) {
+        const depth = 8;
+        const earth = '#5c4030';
+        const earthDark = '#3d2a1f';
+        const grass = biome.highlight;
+        const moss = biome.accent;
+        
+        fillChunkGradient(px, py + 2, pw, ph, p, profile, earthDark, '#2a1a12', depth + 2);
+        
+        traceChunkPath(px, py, pw, ph, p, profile, 0);
+        const earthG = ctx.createLinearGradient(px, py + ph * 0.3, px, py + ph);
+        earthG.addColorStop(0, earth);
+        earthG.addColorStop(1, earthDark);
+        ctx.fillStyle = earthG;
+        ctx.fill();
+        
+        traceChunkPath(px, py - 2, pw, ph + 2, p, profile, 0);
+        ctx.fillStyle = moss;
+        ctx.globalAlpha = 0.55;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        
+        traceChunkPath(px, py - 4, pw, 3, p, profile, 0);
+        ctx.fillStyle = grass;
+        ctx.fill();
+        
+        for (let i = 0; i < profile.top.length - 1; i++) {
+            if (platformRand(p, 400 + i) > 0.55) continue;
+            const t = profile.top[i];
+            const gx = px + t.dx + (platformRand(p, 410 + i) - 0.5) * 6;
+            const gy = py + t.dy - 5 + Math.sin(time * 1.2 + p.animPhase + i) * 0.8;
+            ctx.fillStyle = grass;
+            ctx.beginPath();
+            ctx.moveTo(gx, gy + 3);
+            ctx.quadraticCurveTo(gx - 3, gy - 2, gx, gy - 5);
+            ctx.quadraticCurveTo(gx + 3, gy - 2, gx, gy + 3);
+            ctx.fill();
+        }
+        
+        ctx.strokeStyle = '#2d4a20';
+        ctx.lineWidth = 1.5;
+        for (let i = 0; i < 2; i++) {
+            const rx = px + pw * (0.15 + platformRand(p, 420 + i) * 0.7);
+            ctx.beginPath();
+            ctx.moveTo(rx, py + ph);
+            ctx.quadraticCurveTo(rx + 6, py + ph + 5, rx + 2, py + ph + 10 + platformRand(p, 430 + i) * 4);
+            ctx.stroke();
+        }
+        
+        profile.decor.forEach(d => {
+            if (d.type === 'bump') {
+                ctx.fillStyle = moss;
+                ctx.beginPath();
+                ctx.ellipse(px + d.x, py + d.y, d.r * 1.1, d.r * 0.6, 0.2, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        });
+    }
+    
+    function drawIceChunk(px, py, pw, ph, p, profile, biome, time) {
+        const depth = 6;
+        const ice = p.color || biome.platforms;
+        const iceDeep = biome.accent;
+        
+        ctx.globalAlpha = 0.25;
+        fillChunkGradient(px, py + 3, pw, ph, p, profile, iceDeep, '#5a8aa8', depth + 3);
+        ctx.globalAlpha = 1;
+        
+        traceChunkPath(px, py, pw, ph, p, profile, 0);
+        const iceG = ctx.createLinearGradient(px, py, px + pw, py + ph);
+        iceG.addColorStop(0, 'rgba(240,248,255,0.95)');
+        iceG.addColorStop(0.35, ice);
+        iceG.addColorStop(1, iceDeep);
+        ctx.fillStyle = iceG;
+        ctx.fill();
+        
+        traceChunkPath(px, py, pw, ph, p, profile, 0);
+        ctx.strokeStyle = 'rgba(200,230,255,0.5)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        
+        traceChunkPath(px, py - 3, pw, 5, p, profile, 0);
+        ctx.fillStyle = '#f4faff';
+        ctx.globalAlpha = 0.92;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        
+        profile.decor.forEach(d => {
+            if (d.type === 'bump') {
+                ctx.fillStyle = '#ffffff';
+                ctx.globalAlpha = 0.9;
+                ctx.beginPath();
+                ctx.ellipse(px + d.x, py + d.y - 1, d.r * 1.2, d.r * 0.65, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.globalAlpha = 1;
+            }
+        });
+        
+        for (let i = 0; i < 3; i++) {
+            if (platformRand(p, 500 + i) < 0.4) continue;
+            const ix = px + platformRand(p, 510 + i) * pw;
+            ctx.strokeStyle = 'rgba(180,220,255,0.7)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(ix, py + 1);
+            ctx.lineTo(ix + (platformRand(p, 520 + i) - 0.5) * 3, py - 4 - platformRand(p, 530 + i) * 5);
+            ctx.stroke();
+        }
+        
+        ctx.fillStyle = 'rgba(220,240,255,0.35)';
+        for (let i = 0; i < 2; i++) {
+            const hx = px + pw * (0.2 + i * 0.45);
+            ctx.beginPath();
+            ctx.moveTo(hx, py + 2);
+            ctx.lineTo(hx + 8, py + 1);
+            ctx.lineTo(hx + 4, py + 5);
+            ctx.fill();
+        }
+    }
+    
+    function drawCyberChunk(px, py, pw, ph, p, profile, biome, time) {
+        const pulse = Math.sin(time * 2 + p.animPhase) * 0.12 + 0.88;
+        const depth = 5;
+        const panel = p.color || biome.platforms;
+        const frame = '#12101c';
+        
+        fillChunkGradient(px, py + 2, pw, ph, p, profile, frame, '#080610', depth + 2);
+        
+        traceChunkPath(px + 2, py + 2, pw - 4, ph - 3, p, profile, 0);
+        ctx.fillStyle = panel;
+        ctx.globalAlpha = 0.85 * pulse;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        
+        traceChunkPath(px + 4, py + 4, pw - 8, ph - 6, p, profile, 0);
+        ctx.fillStyle = '#1e1830';
+        ctx.fill();
+        
+        traceChunkPath(px + 3, py + 3, pw - 6, ph - 5, p, profile, 0);
+        ctx.strokeStyle = biome.highlight;
+        ctx.lineWidth = 1;
+        ctx.globalAlpha = 0.45 * pulse;
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        
+        ctx.shadowColor = biome.accent;
+        ctx.shadowBlur = 4 + p.glow * 6;
+        ctx.strokeStyle = biome.accent;
+        ctx.lineWidth = 1.5;
+        ctx.globalAlpha = 0.35 * pulse;
+        traceChunkPath(px + 2, py + 2, pw - 4, ph - 2, p, profile, 0);
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+        ctx.globalAlpha = 1;
+        
+        const slotY = py + ph * 0.45;
+        ctx.fillStyle = 'rgba(0,0,0,0.35)';
+        ctx.fillRect(px + 8, slotY, pw - 16, 3);
+        ctx.fillStyle = biome.highlight;
+        ctx.globalAlpha = 0.25 * pulse;
+        ctx.fillRect(px + 10, slotY + 1, pw - 20, 1);
+        ctx.globalAlpha = 1;
+    }
+    
+    function drawVoidChunk(px, py, pw, ph, p, profile, biome, time) {
+        const depth = 6;
+        const rock = p.color || biome.platforms;
+        const gap = 3 + Math.floor(platformRand(p, 600) * 3);
+        const sliceW = (pw - gap * (gap - 1)) / gap;
+        
+        for (let i = 0; i < gap; i++) {
+            const ox = px + i * (sliceW + gap) + (Math.sin(time * 0.6 + p.animPhase + i) * 0.8);
+            const oy = py + (platformRand(p, 610 + i) - 0.5) * 2;
+            const subP = { x: p.x + ox - px, y: p.y, width: sliceW, _visProfile: null };
+            const subProf = platformProfile(subP);
+            
+            ctx.fillStyle = 'rgba(0,0,0,0.3)';
+            traceChunkPath(ox + 2, oy + 4, sliceW, ph, subP, subProf, 0);
+            ctx.fill();
+            
+            fillChunkGradient(ox, oy, sliceW, ph, subP, subProf, rock, '#0a0610', depth);
+            traceChunkPath(ox, oy, sliceW, ph, subP, subProf, 0);
+            ctx.strokeStyle = 'rgba(100,80,140,0.35)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            
+            if (platformRand(p, 620 + i) > 0.6) {
+                ctx.fillStyle = biome.highlight;
+                ctx.globalAlpha = 0.25;
+                ctx.fillRect(ox + platformRand(p, 630 + i) * sliceW, oy, 2, ph);
+                ctx.globalAlpha = 1;
+            }
+        }
+        
+        if (platformRand(p, 640) > 0.5) {
+            const fx = px + platformRand(p, 641) * pw;
+            const fy = py - 6 - platformRand(p, 642) * 8;
+            ctx.fillStyle = rock;
+            ctx.globalAlpha = 0.7;
+            ctx.beginPath();
+            ctx.moveTo(fx, fy + 6);
+            ctx.lineTo(fx + 8, fy);
+            ctx.lineTo(fx + 4, fy + 10);
+            ctx.closePath();
+            ctx.fill();
+            ctx.globalAlpha = 1;
+        }
+    }
+    
+    function drawPlatform(p, biome, time, shakeX, shakeY) {
+        const breath = Math.sin(time * 1.2 + p.animPhase) * 1.2;
+        const squashH = p.squash * 4;
+        const py = p.y + shakeY + breath;
+        const ph = p.height + squashH;
+        const px = p.x + shakeX;
+        const pw = p.width;
+        const bn = p.biomeName || biome.name;
+        const profile = platformProfile(p);
+        
+        ctx.save();
+        
+        if (p.glow > 0.05) {
+            ctx.shadowColor = biome.accent;
+            ctx.shadowBlur = 5 + p.glow * 8;
+        }
+        
+        switch (bn) {
+            case 'desert': drawDesertChunk(px, py, pw, ph, p, profile, biome, time); break;
+            case 'jungle': drawJungleChunk(px, py, pw, ph, p, profile, biome, time); break;
+            case 'ice': drawIceChunk(px, py, pw, ph, p, profile, biome, time); break;
+            case 'cyber': drawCyberChunk(px, py, pw, ph, p, profile, biome, time); break;
+            case 'void': drawVoidChunk(px, py, pw, ph, p, profile, biome, time); break;
+            default: drawDesertChunk(px, py, pw, ph, p, profile, biome, time);
+        }
+        
+        ctx.shadowBlur = 0;
+        
+        if (p.squash > 0.02) {
+            traceChunkPath(px, py, pw, ph, p, profile, 0);
+            ctx.fillStyle = `rgba(255,255,255,${p.squash * 0.1})`;
+            ctx.fill();
+        }
+        
+        if (p.cracked) {
+            ctx.strokeStyle = p.cracking ? 'rgba(60,40,25,0.75)' : 'rgba(50,35,22,0.4)';
+            ctx.lineWidth = p.cracking ? 1.5 : 1;
+            const cx = px + pw * 0.32;
+            ctx.beginPath();
+            ctx.moveTo(cx, py + 2);
+            ctx.lineTo(cx + pw * 0.1, py + ph * 0.45);
+            ctx.lineTo(cx - pw * 0.06, py + ph - 2);
+            ctx.moveTo(cx + pw * 0.2, py + 3);
+            ctx.lineTo(cx + pw * 0.15, py + ph * 0.7);
+            ctx.stroke();
+            if (p.cracking) {
+                traceChunkPath(px, py, pw, ph, p, profile, 0);
+                ctx.fillStyle = `rgba(120,90,70,${p.crackTimer / 55 * 0.22})`;
+                ctx.fill();
+            }
+        }
+        if (p.type === 'falling') {
+            if (p.falling && p.fallDelay > 0) {
+                traceChunkPath(px, py, pw, ph, p, profile, 0);
+                ctx.fillStyle = `rgba(200,150,100,${0.12 + (1 - p.fallDelay / 50) * 0.15})`;
+                ctx.fill();
+            } else if (!p.falling) {
+                ctx.strokeStyle = 'rgba(180,130,90,0.35)';
+                ctx.setLineDash([4, 4]);
+                ctx.strokeRect(px + 2, py - 1, pw - 4, 2);
+                ctx.setLineDash([]);
+            }
+        }
+        
+        ctx.restore();
+    }
+    
     // Draw
     function draw() {
         ctx.save();
@@ -1741,269 +2133,166 @@
             return;
         }
         
-        const camY = player.y - H / 2;
+        const camY = cameraY;
+        const time = Date.now() / 1000;
+        const currentBiome = getCurrentBiome();
         
         ctx.save();
         ctx.translate(0, -camY);
         
-        // Platforms
-        const currentBiome = getCurrentBiome();
-        
         for (let p of platforms) {
             if (p.removed) continue;
-            
             let shakeX = 0, shakeY = 0;
             if (p.cracked && p.cracking) {
-                shakeX = (Math.random() - 0.5) * 4;
-                shakeY = (Math.random() - 0.5) * 2;
+                shakeX = (Math.random() - 0.5) * 3;
+                shakeY = (Math.random() - 0.5) * 1.5;
             }
-            if (p.type === 'collapsing' && p.triggered && !p.collapsing) {
-                shakeX = (Math.random() - 0.5) * 6;
-                shakeY = (Math.random() - 0.5) * 3;
+            if (p.type === 'falling' && p.falling && p.fallDelay > 0) {
+                shakeX = (Math.random() - 0.5) * 2;
+                shakeY = (Math.random() - 0.5) * 1;
             }
-            
-            // Biome-specific platform base
-            ctx.fillStyle = p.color || currentBiome.platforms;
-            ctx.fillRect(p.x + shakeX, p.y + shakeY, p.width, p.height);
-            
-            // Biome texture details
-            const time = Date.now() / 1000;
-            
-            // Desert - sand texture
-            if (currentBiome.name === 'desert') {
-                ctx.fillStyle = currentBiome.accent;
-                ctx.globalAlpha = 0.3;
-                for (let i = 0; i < p.width / 15; i++) {
-                    ctx.fillRect(p.x + shakeX + i * 15 + 5, p.y + shakeY + 5, 8, 3);
-                }
-                ctx.globalAlpha = 1;
-            }
-            
-            // Jungle - moss and leaves
-            if (currentBiome.name === 'jungle') {
-                ctx.fillStyle = currentBiome.accent;
-                ctx.globalAlpha = 0.4;
-                ctx.fillRect(p.x + shakeX, p.y + shakeY + p.height - 6, p.width, 6);
-                ctx.globalAlpha = 0.3;
-                for (let i = 0; i < 3; i++) {
-                    const leafX = p.x + shakeX + p.width * (0.2 + i * 0.3);
-                    const leafY = p.y + shakeY - 2 + Math.sin(time * 2 + i) * 2;
-                    ctx.beginPath();
-                    ctx.ellipse(leafX, leafY, 6, 3, time + i, 0, Math.PI * 2);
-                    ctx.fill();
-                }
-                ctx.globalAlpha = 1;
-            }
-            
-            // Ice - crystalline shimmer
-            if (currentBiome.name === 'ice') {
-                ctx.fillStyle = currentBiome.highlight;
-                ctx.globalAlpha = 0.5 + Math.sin(time * 3 + p.x * 0.1) * 0.2;
-                ctx.beginPath();
-                ctx.moveTo(p.x + shakeX + 10, p.y + shakeY);
-                ctx.lineTo(p.x + shakeX + 15, p.y + shakeY - 5);
-                ctx.lineTo(p.x + shakeX + 20, p.y + shakeY);
-                ctx.fill();
-                ctx.fillRect(p.x + shakeX + p.width - 20, p.y + shakeY + p.height - 3, 10, 2);
-                ctx.globalAlpha = 1;
-            }
-            
-            // Cyber - neon lines
-            if (currentBiome.name === 'cyber') {
-                ctx.strokeStyle = currentBiome.highlight;
-                ctx.lineWidth = 1;
-                ctx.globalAlpha = 0.6;
-                ctx.beginPath();
-                ctx.moveTo(p.x + shakeX + 5, p.y + shakeY + p.height / 2);
-                ctx.lineTo(p.x + shakeX + p.width - 5, p.y + shakeY + p.height / 2);
-                ctx.stroke();
-                
-                // Pulsing glow
-                const pulse = Math.sin(time * 4 + p.x * 0.05) * 0.3 + 0.7;
-                ctx.shadowColor = currentBiome.accent;
-                ctx.shadowBlur = 8 * pulse;
-                ctx.fillStyle = currentBiome.accent;
-                ctx.globalAlpha = pulse * 0.3;
-                ctx.fillRect(p.x + shakeX, p.y + shakeY, p.width, p.height);
-                ctx.shadowBlur = 0;
-                ctx.globalAlpha = 1;
-            }
-            
-            // Void - glitch effect
-            if (currentBiome.name === 'void') {
-                const glitch = Math.random() > 0.95 ? (Math.random() - 0.5) * 10 : 0;
-                ctx.fillStyle = '#1a0a25';
-                ctx.globalAlpha = 0.5;
-                ctx.fillRect(p.x + shakeX + glitch, p.y + shakeY, p.width, p.height);
-                ctx.globalAlpha = 0.4;
-                ctx.fillStyle = Math.random() > 0.5 ? '#8b5cf6' : '#00ffff';
-                ctx.fillRect(p.x + shakeX + Math.random() * p.width, p.y + shakeY, 3, p.height);
-                ctx.globalAlpha = 1;
-            }
-            
-            // Cracked platform cracks
-            if (p.cracked) {
-                ctx.strokeStyle = '#1a0a2e';
-                ctx.lineWidth = 2;
-                ctx.beginPath();
-                ctx.moveTo(p.x + shakeX + p.width * 0.3, p.y + shakeY);
-                ctx.lineTo(p.x + shakeX + p.width * 0.4, p.y + shakeY + p.height * 0.6);
-                ctx.lineTo(p.x + shakeX + p.width * 0.6, p.y + shakeY + p.height);
-                ctx.moveTo(p.x + shakeX + p.width * 0.6, p.y + shakeY);
-                ctx.lineTo(p.x + shakeX + p.width * 0.5, p.y + shakeY + p.height * 0.5);
-                ctx.stroke();
-                
-                if (p.cracking) {
-                    ctx.fillStyle = `rgba(139, 92, 246, ${p.crackTimer / 42 * 0.5})`;
-                    ctx.fillRect(p.x + shakeX, p.y + shakeY, p.width, p.height);
-                }
-            }
-            
-            // Collapsing platform warning
-            if (p.type === 'collapsing' && p.triggered && !p.collapsing) {
-                ctx.fillStyle = `rgba(220, 38, 38, ${p.collapseTimer / 60 * 0.4})`;
-                ctx.fillRect(p.x + shakeX, p.y + shakeY, p.width, p.height);
-            }
-            
-            // Platform highlight
-            ctx.fillStyle = p.highlight || currentBiome.highlight || 'rgba(255,255,255,0.3)';
-            ctx.fillRect(p.x + shakeX, p.y + shakeY, p.width, 4);
-            
-            // Subtle glow for cyber and void
-            if (currentBiome.name === 'cyber' || currentBiome.name === 'void') {
-                ctx.shadowColor = currentBiome.accent;
-                ctx.shadowBlur = 5;
-                ctx.fillStyle = 'rgba(255,255,255,0.1)';
-                ctx.fillRect(p.x + shakeX, p.y + shakeY, p.width, 2);
-                ctx.shadowBlur = 0;
-            }
+            drawPlatform(p, currentBiome, time, shakeX, shakeY);
         }
         
-        // Traps
+        // Obstacles
         for (let t of traps) {
             if (t.removed) continue;
             
-            ctx.fillStyle = t.color;
-            
-            switch(t.type) {
-                case 'moving':
-                case 'falling':
-                case 'ice':
-                case 'fake':
-                case 'bounce':
-                    ctx.fillRect(t.x, t.y, t.width, t.height);
-                    break;
-                case 'hammer':
-                    ctx.save();
-                    ctx.translate(t.x, t.y);
-                    ctx.rotate(t.angle);
-                    ctx.fillRect(-t.width / 2, 0, t.width, t.height);
-                    ctx.fillStyle = '#52525b';
+            if (t.type === 'wind') {
+                const pulse = Math.sin(time * 2 + t.x * 0.01) * 0.15 + 0.85;
+                ctx.globalAlpha = 0.12 * pulse;
+                ctx.fillStyle = t.color;
+                ctx.fillRect(t.x, t.y, t.width, t.height);
+                ctx.globalAlpha = 0.35 * pulse;
+                ctx.strokeStyle = 'rgba(180,220,240,0.5)';
+                ctx.lineWidth = 1.5;
+                for (let i = 0; i < 4; i++) {
+                    const wy = t.y + 15 + i * (t.height / 4);
+                    const drift = Math.sin(time * 1.5 + i) * 8;
                     ctx.beginPath();
-                    ctx.arc(0, 0, 15, 0, Math.PI * 2);
-                    ctx.fill();
-                    ctx.restore();
-                    break;
-                case 'push':
-                    ctx.fillRect(t.x, t.y, t.width, t.height);
-                    ctx.fillStyle = '#65a30d';
-                    ctx.fillRect(t.x + (t.pushDir > 0 ? t.width - 5 : 0), t.y + 5, 5, t.height - 10);
-                    break;
-                case 'laser':
-                    if (t.active) {
-                        ctx.shadowColor = t.color;
-                        ctx.shadowBlur = 20;
-                        ctx.fillRect(t.x, t.y, t.width, t.height);
-                        ctx.shadowBlur = 0;
-                    } else {
-                        ctx.globalAlpha = 0.3;
-                        ctx.fillRect(t.x, t.y, t.width, t.height);
-                        ctx.globalAlpha = 1;
-                    }
-                    break;
-                case 'wind':
-                    ctx.globalAlpha = 0.2;
-                    for (let i = 0; i < 5; i++) {
-                        const wy = t.y + i * (t.height / 5);
-                        ctx.beginPath();
-                        ctx.moveTo(t.x, wy);
-                        ctx.lineTo(t.x + t.width * t.direction, wy + 20);
-                        ctx.lineTo(t.x, wy + 40);
-                        ctx.fill();
-                    }
-                    ctx.globalAlpha = 1;
-                    break;
-                case 'gravity':
-                    ctx.globalAlpha = 0.2;
-                    ctx.fillRect(t.x, t.y, t.width, t.height);
-                    ctx.globalAlpha = 1;
-                    ctx.strokeStyle = t.color;
-                    ctx.setLineDash([5, 5]);
-                    ctx.strokeRect(t.x, t.y, t.width, t.height);
-                    ctx.setLineDash([]);
-                    break;
-                case 'walls':
-                    ctx.fillRect(t.x, t.y, t.width, t.height);
-                    ctx.fillStyle = '#991b1b';
-                    ctx.fillRect(t.x + (t.vx > 0 ? 0 : t.width - 5), t.y, 5, t.height);
-                    break;
-                case 'swing':
-                    const sx = t.x + Math.sin(t.angle) * t.length;
-                    const sy = t.y + Math.cos(t.angle) * t.length;
-                    ctx.strokeStyle = '#78716c';
-                    ctx.lineWidth = 4;
-                    ctx.beginPath();
-                    ctx.moveTo(t.x, t.y);
-                    ctx.lineTo(sx, sy);
+                    ctx.moveTo(t.x + 10, wy);
+                    ctx.quadraticCurveTo(
+                        t.x + t.width / 2 + drift * t.direction,
+                        wy - 8,
+                        t.x + t.width - 10 + t.direction * 25,
+                        wy + 5
+                    );
                     ctx.stroke();
-                    ctx.fillStyle = t.color;
+                }
+                ctx.fillStyle = 'rgba(200,230,255,0.5)';
+                ctx.font = '11px sans-serif';
+                ctx.fillText(t.direction > 0 ? '→' : '←', t.x + t.width / 2 - 4, t.y + t.height / 2);
+                ctx.globalAlpha = 1;
+            } else if (t.type === 'laserGate') {
+                if (t.warning) {
+                    ctx.fillStyle = 'rgba(200,120,150,0.15)';
+                    ctx.fillRect(t.x - 12, t.y, t.width + 24, t.height);
+                    ctx.fillStyle = 'rgba(220,140,160,0.35)';
+                    ctx.globalAlpha = 0.4 + Math.sin(time * 6) * 0.2;
+                    ctx.fillRect(t.x - 2, t.y, t.width + 4, t.height);
+                    ctx.globalAlpha = 1;
+                } else if (t.charging) {
+                    ctx.fillStyle = 'rgba(220,150,170,0.25)';
+                    ctx.fillRect(t.x - 6, t.y, t.width + 12, t.height);
+                    ctx.globalAlpha = 0.5 + Math.sin(time * 10) * 0.25;
+                    ctx.fillStyle = '#e8a0b8';
+                    ctx.fillRect(t.x, t.y, t.width, t.height);
+                    ctx.globalAlpha = 1;
+                } else if (t.active) {
+                    ctx.shadowColor = '#e8a0b8';
+                    ctx.shadowBlur = 12;
+                    ctx.fillStyle = 'rgba(232,160,184,0.85)';
+                    ctx.fillRect(t.x, t.y, t.width, t.height);
+                    ctx.fillStyle = 'rgba(255,240,245,0.6)';
+                    ctx.fillRect(t.x + 1, t.y, 2, t.height);
+                    ctx.shadowBlur = 0;
+                } else {
+                    ctx.globalAlpha = 0.15;
+                    ctx.fillStyle = '#c97a9a';
+                    ctx.fillRect(t.x, t.y, t.width, t.height);
+                    ctx.globalAlpha = 1;
+                }
+            } else if (t.type === 'push') {
+                const pulse = Math.sin(time * 3 + t.x * 0.02) * 0.2 + 0.8;
+                const glow = t.pulse * 0.3;
+                ctx.globalAlpha = (0.15 + glow) * pulse;
+                ctx.fillStyle = t.color;
+                ctx.fillRect(t.x, t.y, t.width, t.height);
+                ctx.globalAlpha = (0.4 + glow) * pulse;
+                ctx.strokeStyle = 'rgba(255,200,120,0.6)';
+                ctx.lineWidth = 1.5;
+                for (let i = 0; i < 3; i++) {
+                    const wy = t.y + 10 + i * (t.height / 3);
+                    const drift = Math.sin(time * 2 + i) * 6;
                     ctx.beginPath();
-                    ctx.arc(sx, sy, 20, 0, Math.PI * 2);
+                    ctx.moveTo(t.x + 8, wy);
+                    ctx.quadraticCurveTo(
+                        t.x + t.width / 2 + drift * t.direction,
+                        wy - 6,
+                        t.x + t.width - 8 + t.direction * 20,
+                        wy + 4
+                    );
+                    ctx.stroke();
+                }
+                ctx.fillStyle = 'rgba(255,220,150,0.6)';
+                ctx.font = '11px sans-serif';
+                ctx.fillText(t.direction > 0 ? '»' : '«', t.x + t.width / 2 - 3, t.y + t.height / 2);
+                ctx.globalAlpha = 1;
+            } else if (t.type === 'saw') {
+                const cx = t.x + t.radius;
+                const cy = t.y + t.radius;
+                const r = t.radius;
+                
+                ctx.save();
+                ctx.translate(cx, cy);
+                ctx.rotate(t.rotation);
+                
+                ctx.shadowColor = '#ff4444';
+                ctx.shadowBlur = 8;
+                ctx.fillStyle = '#882222';
+                ctx.beginPath();
+                ctx.arc(0, 0, r, 0, Math.PI * 2);
+                ctx.fill();
+                
+                ctx.fillStyle = '#cc3333';
+                const teeth = 8;
+                for (let i = 0; i < teeth; i++) {
+                    const angle = (i / teeth) * Math.PI * 2;
+                    const nextAngle = ((i + 0.5) / teeth) * Math.PI * 2;
+                    ctx.beginPath();
+                    ctx.moveTo(0, 0);
+                    ctx.lineTo(Math.cos(angle) * (r + 6), Math.sin(angle) * (r + 6));
+                    ctx.lineTo(Math.cos(nextAngle) * r, Math.sin(nextAngle) * r);
+                    ctx.closePath();
                     ctx.fill();
-                    break;
-                case 'laserGate':
-                    if (t.warning) {
-                        ctx.fillStyle = 'rgba(255, 0, 68, 0.3)';
-                        ctx.fillRect(t.x - 10, t.y, t.width + 20, t.height);
-                        ctx.fillStyle = '#ff0044';
-                        ctx.globalAlpha = 0.5 + Math.sin(Date.now() / 50) * 0.3;
-                        ctx.fillRect(t.x, t.y, t.width, t.height);
-                        ctx.globalAlpha = 1;
-                    } else if (t.active) {
-                        ctx.shadowColor = '#ff0044';
-                        ctx.shadowBlur = 25;
-                        ctx.fillStyle = '#ff0044';
-                        ctx.fillRect(t.x, t.y, t.width, t.height);
-                        ctx.fillStyle = '#ffffff';
-                        ctx.globalAlpha = 0.8;
-                        ctx.fillRect(t.x + 1, t.y, 2, t.height);
-                        ctx.globalAlpha = 1;
-                        ctx.shadowBlur = 0;
-                    } else {
-                        ctx.globalAlpha = 0.2;
-                        ctx.fillStyle = '#ff0044';
-                        ctx.fillRect(t.x, t.y, t.width, t.height);
-                        ctx.globalAlpha = 1;
-                    }
-                    break;
-                case 'collapsing':
-                    if (t.falling) {
-                        ctx.fillStyle = t.color;
-                        ctx.fillRect(t.x, t.y, t.width, t.height);
-                        ctx.fillStyle = '#991b1b';
-                        ctx.fillRect(t.x, t.y, t.width, 3);
-                    } else {
-                        ctx.fillStyle = '#dc2626';
-                        ctx.globalAlpha = 0.4;
-                        ctx.fillRect(t.x, t.y, t.width, t.height);
-                        ctx.globalAlpha = 1;
-                    }
-                    break;
+                }
+                
+                ctx.fillStyle = '#666';
+                ctx.beginPath();
+                ctx.arc(0, 0, 4, 0, Math.PI * 2);
+                ctx.fill();
+                
+                ctx.shadowBlur = 0;
+                ctx.restore();
+            } else if (t.type === 'spike') {
+                ctx.fillStyle = t.color;
+                ctx.shadowColor = '#ff0000';
+                ctx.shadowBlur = 4;
+                const spikeCount = 4;
+                const spikeW = t.width / spikeCount;
+                for (let i = 0; i < spikeCount; i++) {
+                    ctx.beginPath();
+                    ctx.moveTo(t.x + i * spikeW, t.y + t.height);
+                    ctx.lineTo(t.x + i * spikeW + spikeW / 2, t.y);
+                    ctx.lineTo(t.x + (i + 1) * spikeW, t.y + t.height);
+                    ctx.closePath();
+                    ctx.fill();
+                }
+                ctx.shadowBlur = 0;
             }
         }
         
         // Coins
-        const time = Date.now() / 1000;
         for (let c of coins_arr) {
             if (c.collected) continue;
             const bob = Math.sin(time * 3 + c.bobOffset) * 5;
@@ -2047,7 +2336,6 @@
         
         // Player
         if (state === GameState.PLAYING) {
-            const time = Date.now() / 1000;
             renderCharacter(player.x, player.y, player.width, player.height, skinData, time, player.squash, player.stretch, player.facingRight, player.vx);
         }
         
@@ -2659,127 +2947,123 @@
     
     // Game Loop
     let lastTime = 0;
+    let gamePaused = false;
+    
     function gameLoop(timestamp) {
         const dt = timestamp - lastTime;
         lastTime = timestamp;
         
-        update();
-        draw();
+        if (!gamePaused) {
+            update();
+            draw();
+        }
         
         requestAnimationFrame(gameLoop);
     }
     
-    // Input Handlers
-    document.addEventListener('keydown', (e) => {
-        if (e.code === 'Space' || e.code === 'ArrowUp') {
-            e.preventDefault();
+    // Auto-pause on tab switch / visibility change
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+            gamePaused = true;
+            if (AudioSystem.ambientGain) {
+                AudioSystem.ambientGain.gain.value = 0;
+            }
+        } else {
+            gamePaused = false;
+            if (!audioMuted && AudioSystem.ambientGain) {
+                AudioSystem.ambientGain.gain.value = 0.04;
+            }
         }
-        
+    });
+    
+    window.addEventListener('blur', () => {
+        gamePaused = true;
+    });
+    
+    window.addEventListener('focus', () => {
+        gamePaused = false;
+    });
+    
+    // Input — desktop A/D or arrows
+    document.addEventListener('keydown', (e) => {
         if (state === GameState.PLAYING) {
-            if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
-                if (!input.left) inputCooldown.left = 5;
-                input.left = true;
-            }
-            if (e.code === 'ArrowRight' || e.code === 'KeyD') {
-                if (!input.right) inputCooldown.right = 5;
-                input.right = true;
-            }
-            if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
-                if (!input.jumpHeld) {
-                    input.jumpPressed = true;
-                }
-                input.jumpHeld = true;
-            }
+            if (e.code === 'ArrowLeft' || e.code === 'KeyA') input.left = true;
+            if (e.code === 'ArrowRight' || e.code === 'KeyD') input.right = true;
         }
     });
     
     document.addEventListener('keyup', (e) => {
         if (e.code === 'ArrowLeft' || e.code === 'KeyA') input.left = false;
         if (e.code === 'ArrowRight' || e.code === 'KeyD') input.right = false;
-        if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
-            input.jumpHeld = false;
-        }
     });
     
-    // Mobile controls - new touch system
-    const touchZone = document.getElementById('touch-zone');
-    const jumpButton = document.getElementById('jump-button');
-    const autoJumpButton = document.getElementById('auto-jump-button');
+    // Mobile — finger follows X across screen
+    const touchLayer = document.getElementById('touch-layer');
+    const canvasEl = document.getElementById('gameCanvas');
     
-    touchZone.addEventListener('touchstart', (e) => {
-        e.preventDefault();
-        const touch = e.touches[0];
-        touchStartX = touch.clientX;
-        touchCurrentX = touch.clientX;
+    function handleTouchX(clientX) {
+        touchTargetX = clientX;
         touchActive = true;
-        input.touchActive = true;
-        input.touchX = touch.clientX;
-    });
+    }
     
-    touchZone.addEventListener('touchmove', (e) => {
+    function onTouchStart(e) {
+        if (state !== GameState.PLAYING) return;
         e.preventDefault();
-        if (!touchActive) return;
-        const touch = e.touches[0];
-        touchCurrentX = touch.clientX;
-        input.touchX = touch.clientX;
-    });
+        handleTouchX(e.touches[0].clientX);
+    }
     
-    touchZone.addEventListener('touchend', (e) => {
+    function onTouchMove(e) {
+        if (state !== GameState.PLAYING || !touchActive) return;
         e.preventDefault();
+        handleTouchX(e.touches[0].clientX);
+    }
+    
+    function onTouchEnd() {
         touchActive = false;
-        input.touchActive = false;
-        input.touchX = 0;
-    });
+    }
     
-    touchZone.addEventListener('touchcancel', (e) => {
-        touchActive = false;
-        input.touchActive = false;
-        input.touchX = 0;
-    });
+    if (touchLayer) {
+        touchLayer.addEventListener('touchstart', onTouchStart, { passive: false });
+        touchLayer.addEventListener('touchmove', onTouchMove, { passive: false });
+        touchLayer.addEventListener('touchend', onTouchEnd);
+        touchLayer.addEventListener('touchcancel', onTouchEnd);
+    }
+    canvasEl.addEventListener('touchstart', onTouchStart, { passive: false });
+    canvasEl.addEventListener('touchmove', onTouchMove, { passive: false });
+    canvasEl.addEventListener('touchend', onTouchEnd);
     
-    jumpButton.addEventListener('touchstart', (e) => {
-        e.preventDefault();
-        if (!input.jumpHeld) {
-            input.jumpPressed = true;
-        }
-        input.jumpHeld = true;
-    });
-    
-    jumpButton.addEventListener('touchend', (e) => {
-        e.preventDefault();
-        input.jumpHeld = false;
-    });
-    
-    autoJumpButton.addEventListener('touchstart', (e) => {
-        e.preventDefault();
-        if (!autoJumpButtonPressed) {
-            autoJumpEnabled = !autoJumpEnabled;
-            autoJumpButtonPressed = true;
-            if (autoJumpEnabled) {
-                autoJumpButton.classList.add('active');
-            } else {
-                autoJumpButton.classList.remove('active');
-            }
-        }
-    });
-    
-    autoJumpButton.addEventListener('touchend', (e) => {
-        e.preventDefault();
-        autoJumpButtonPressed = false;
-    });
+    // Mute button
+    const muteBtn = document.getElementById('mute-btn');
+    if (muteBtn) {
+        muteBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            toggleMute();
+        });
+        muteBtn.addEventListener('touchend', (e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            toggleMute();
+        });
+        updateMuteIcon();
+    }
     
     // UI Buttons
     document.getElementById('play-btn').addEventListener('click', () => {
         AudioSystem.init();
+        AudioSystem.startAmbient();
+        AudioSystem.play('ui');
         init();
         state = GameState.PLAYING;
         document.getElementById('main-menu').classList.remove('active');
+        if (muteBtn) muteBtn.classList.add('visible');
     });
     
     document.getElementById('retry-btn').addEventListener('click', () => {
+        AudioSystem.play('ui');
         init();
         state = GameState.PLAYING;
         document.getElementById('game-over').classList.remove('active');
+        if (muteBtn) muteBtn.classList.add('visible');
     });
     
     document.getElementById('revive-btn').addEventListener('click', () => {
@@ -2793,13 +3077,16 @@
     });
     
     document.getElementById('menu-btn').addEventListener('click', () => {
+        AudioSystem.stopAmbient();
         document.getElementById('game-over').classList.remove('active');
         document.getElementById('main-menu').classList.add('active');
         document.getElementById('menu-best').textContent = bestHeight;
         state = GameState.MENU;
+        cameraY = 0;
     });
     
     document.getElementById('skins-btn').addEventListener('click', () => {
+        AudioSystem.play('ui');
         document.getElementById('main-menu').classList.remove('active');
         document.getElementById('skins-menu').classList.add('active');
         renderSkins();
@@ -2848,7 +3135,7 @@
             item.addEventListener('click', () => {
                 if (unlocked) {
                     selectedSkin = skin.id;
-                    localStorage.setItem('towerchaos_skin', selectedSkin);
+                    Storage.set('towerchaos_skin', selectedSkin);
                     renderSkins();
                 } else {
                     selectedSkinInShop = skin;
@@ -2868,32 +3155,94 @@
             if (coins >= selectedSkinInShop.price) {
                 coins -= selectedSkinInShop.price;
                 unlockedSkins.push(selectedSkinInShop.id);
-                localStorage.setItem('towerchaos_coins', coins);
-                localStorage.setItem('towerchaos_unlocked', JSON.stringify(unlockedSkins));
+                Storage.set('towerchaos_coins', coins);
+                Storage.set('towerchaos_unlocked', JSON.stringify(unlockedSkins));
                 selectedSkin = selectedSkinInShop.id;
-                localStorage.setItem('towerchaos_skin', selectedSkin);
+                Storage.set('towerchaos_skin', selectedSkin);
                 renderSkins();
             }
         }
     });
     
-    // Yandex Games Integration Placeholders
+    // Yandex Games Integration
+    let ysdk = null;
+    let ysdkReady = false;
+
+    function initYandexSDK() {
+        if (ysdkReady) return;
+        try {
+            if (typeof YaGames === 'undefined') return;
+            YaGames.init().then(sdk => {
+                ysdk = sdk;
+                ysdkReady = true;
+            }).catch(err => {
+                console.error('[Yandex] SDK init error:', err.message);
+            });
+        } catch(e) {
+            console.error('[Yandex] SDK init failed:', e.message);
+        }
+    }
+
     function showRewardedAd(callback) {
-        console.log('[Tower Chaos] Show rewarded ad (placeholder)');
-        if (callback) callback();
+        if (!ysdkReady || !ysdk) {
+            if (callback) callback();
+            return;
+        }
+        try {
+            ysdk.adv.showRewardedVideo({
+                callbacks: {
+                    onOpen: () => {},
+                    onRewarded: () => {
+                        if (callback) callback();
+                    },
+                    onClose: () => {},
+                    onError: (e) => {
+                        console.error('[Yandex] Rewarded ad error:', e.message);
+                    }
+                }
+            });
+        } catch(e) {
+            console.error('[Yandex] Rewarded ad failed:', e.message);
+        }
     }
-    
+
     function showFullscreenAd(callback) {
-        console.log('[Tower Chaos] Show fullscreen ad (placeholder)');
-        if (callback) callback();
+        if (!ysdkReady || !ysdk) {
+            if (callback) callback();
+            return;
+        }
+        try {
+            ysdk.adv.showFullscreenAdv({
+                callbacks: {
+                    onOpen: () => {},
+                    onClose: (wasShown) => {
+                        if (callback) callback();
+                    },
+                    onError: (e) => {
+                        console.error('[Yandex] Interstitial ad error:', e.message);
+                        if (callback) callback();
+                    }
+                }
+            });
+        } catch(e) {
+            console.error('[Yandex] Interstitial ad failed:', e.message);
+            if (callback) callback();
+        }
     }
-    
+
     function saveBestScore(score) {
-        localStorage.setItem('towerchaos_best', score);
+        Storage.set('towerchaos_best', score);
     }
     
     function loadBestScore() {
-        return parseInt(localStorage.getItem('towerchaos_best') || '0');
+        return parseInt(Storage.get('towerchaos_best', '0'));
+    }
+
+    // Try to init Yandex SDK on load
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', initYandexSDK);
+    } else {
+        initYandexSDK();
     }
     
     // Initialize menu
@@ -2902,4 +3251,28 @@
     // Start
     initBackground();
     requestAnimationFrame(gameLoop);
+    
+    // Loading screen fade out
+    const loadingBar = document.getElementById('loading-bar');
+    const loadingText = document.getElementById('loading-text');
+    const loadingScreen = document.getElementById('loading-screen');
+    
+    let loadProgress = 0;
+    const loadInterval = setInterval(() => {
+        loadProgress += 15 + Math.random() * 20;
+        if (loadProgress >= 100) {
+            loadProgress = 100;
+            clearInterval(loadInterval);
+            if (loadingBar) loadingBar.style.width = '100%';
+            if (loadingText) loadingText.textContent = 'Готово!';
+            setTimeout(() => {
+                if (loadingScreen) {
+                    loadingScreen.classList.add('fade-out');
+                    setTimeout(() => { loadingScreen.style.display = 'none'; }, 500);
+                }
+            }, 300);
+        } else {
+            if (loadingBar) loadingBar.style.width = loadProgress + '%';
+        }
+    }, 150);
 })();
